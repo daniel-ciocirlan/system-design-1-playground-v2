@@ -1,0 +1,54 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: ticketing
+      POSTGRES_USER: ticketing
+      POSTGRES_PASSWORD: ticketing
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ticketing -d ticketing"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  app:
+    build: .
+    ports:
+      - "8080:8080"
+    # config is a file, not env vars: the docker-flavored properties are mounted
+    # over the app's default config path.
+    volumes:
+      - ./config/docker.properties:/app/config/application.properties:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # readiness, not just depends_on: the app is "up" only once /ready says the
+    # pool can actually reach the database.
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/ready"]
+      interval: 3s
+      timeout: 2s
+      retries: 30
+      start_period: 15s
+    # give SIGTERM time to drain in-flight requests before compose sends SIGKILL
+    stop_grace_period: 15s
+
+  k6:
+    image: grafana/k6:0.57.0
+    profiles: ["load"]
+    volumes:
+      - ./k6:/scripts:ro
+    environment:
+      BASE_URL: http://app:8080
+      DURATION: ${K6_DURATION:-2m}
+    command: run /scripts/baseline.js
+    depends_on:
+      app:
+        condition: service_healthy
+
+volumes:
+  pgdata:

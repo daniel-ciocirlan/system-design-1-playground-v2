@@ -1,0 +1,82 @@
+package com.rockthecode.ticketing.repository;
+
+import com.rockthecode.ticketing.domain.SectionKind;
+import org.jdbi.v3.core.Handle;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/** SQL only; executes against the handle it is given. */
+public final class SectionRepository {
+
+    /**
+     * A section with everything the availability and booking paths need.
+     * {@code standingCapacity} and {@code priceMinorUnits} are null for SEATED sections
+     * (seated pricing lives on the seats).
+     */
+    public record SectionInfo(
+            long id,
+            long eventId,
+            String name,
+            SectionKind kind,
+            Integer standingCapacity,
+            Integer priceMinorUnits
+    ) {}
+
+    private static final String SELECT_INFO = """
+            select sec.id, sec.event_id, sec.name, sec.kind, sec.standing_capacity,
+                   t.price_minor_units
+            from sections sec
+            left join pricing_tiers t on t.id = sec.pricing_tier_id
+            """;
+
+    public List<SectionInfo> sectionsForEvent(Handle handle, long eventId) {
+        return handle.createQuery(SELECT_INFO + " where sec.event_id = :eventId order by sec.id")
+                .bind("eventId", eventId)
+                .map(SectionRepository::mapInfo)
+                .list();
+    }
+
+    public List<SectionInfo> findByIds(Handle handle, List<Long> sectionIds) {
+        return handle.createQuery(SELECT_INFO + " where sec.id in (<sectionIds>) order by sec.id")
+                .bindList("sectionIds", sectionIds)
+                .map(SectionRepository::mapInfo)
+                .list();
+    }
+
+    /** Standing tickets sold so far in one section. The booking path's availability check. */
+    public int countStandingSold(Handle handle, long sectionId) {
+        return handle.createQuery("select count(*) from standing_tickets where section_id = :sectionId")
+                .bind("sectionId", sectionId)
+                .mapTo(Integer.class)
+                .one();
+    }
+
+    /** Standing tickets sold per section across an event; sections with zero sales are absent. */
+    public Map<Long, Integer> standingSoldForEvent(Handle handle, long eventId) {
+        Map<Long, Integer> sold = new HashMap<>();
+        handle.createQuery("""
+                        select st.section_id, count(*) as sold_count
+                        from standing_tickets st
+                        join sections sec on sec.id = st.section_id
+                        where sec.event_id = :eventId
+                        group by st.section_id
+                        """)
+                .bind("eventId", eventId)
+                .map((rs, ctx) -> Map.entry(rs.getLong("section_id"), rs.getInt("sold_count")))
+                .forEach(entry -> sold.put(entry.getKey(), entry.getValue()));
+        return sold;
+    }
+
+    private static SectionInfo mapInfo(java.sql.ResultSet rs, org.jdbi.v3.core.statement.StatementContext ctx)
+            throws java.sql.SQLException {
+        return new SectionInfo(
+                rs.getLong("id"),
+                rs.getLong("event_id"),
+                rs.getString("name"),
+                SectionKind.valueOf(rs.getString("kind")),
+                rs.getObject("standing_capacity", Integer.class),
+                rs.getObject("price_minor_units", Integer.class));
+    }
+}

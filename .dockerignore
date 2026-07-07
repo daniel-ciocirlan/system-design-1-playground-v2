@@ -1,0 +1,9 @@
+.git
+.gradle
+build
+gradle
+gradlew
+gradlew.bat
+k6
+*.md
+.claude

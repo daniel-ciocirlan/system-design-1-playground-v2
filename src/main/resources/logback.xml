@@ -1,0 +1,13 @@
+<configuration>
+    <!-- Structured JSON logs on stdout. Every line carries the MDC, which is where the
+         per-request correlationId lives (see http/CorrelationId). -->
+    <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder class="net.logstash.logback.encoder.LogstashEncoder"/>
+    </appender>
+
+    <!-- INFO until boot: App reads log.level from the config file, validates it, and
+         sets the root logger level programmatically right after load. -->
+    <root level="INFO">
+        <appender-ref ref="STDOUT"/>
+    </root>
+</configuration>

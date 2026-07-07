@@ -1,0 +1,65 @@
+package com.rockthecode.ticketing.http;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.rockthecode.ticketing.ops.ShutdownInProgressException;
+import com.rockthecode.ticketing.service.ConflictException;
+import com.rockthecode.ticketing.service.NotFoundException;
+import com.rockthecode.ticketing.service.ValidationException;
+import io.javalin.Javalin;
+import io.javalin.http.Context;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.List;
+
+/**
+ * The single place where exceptions become HTTP responses. Every error body has the
+ * same shape: { code, message, traceId } (+ field detail for validation failures).
+ * Stack traces never leave the process — they go to the log, keyed by the traceId
+ * the client received, which is how an operator connects a support ticket to a log line.
+ */
+public final class ErrorMapper {
+
+    private static final Logger log = LoggerFactory.getLogger(ErrorMapper.class);
+    private static final String HANDLED = "error.handled";
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ErrorResponse(
+            String code,
+            String message,
+            String traceId,
+            List<ValidationException.FieldError> fields
+    ) {}
+
+    private ErrorMapper() {}
+
+    public static void install(Javalin app) {
+        app.exception(ValidationException.class, (e, ctx) ->
+                respond(ctx, 400, "VALIDATION_FAILED", e.getMessage(), e.fieldErrors()));
+        app.exception(NotFoundException.class, (e, ctx) ->
+                respond(ctx, 404, "NOT_FOUND", e.getMessage(), null));
+        app.exception(ConflictException.class, (e, ctx) ->
+                respond(ctx, 409, e.code(), e.getMessage(), null));
+        app.exception(ShutdownInProgressException.class, (e, ctx) ->
+                respond(ctx, 503, "SHUTTING_DOWN", "server is draining; retry", null));
+        app.exception(Exception.class, (e, ctx) -> {
+            log.error("unhandled exception on {} {}", ctx.method(), ctx.path(), e);
+            respond(ctx, 500, "INTERNAL_ERROR", "unexpected server error", null);
+        });
+
+        // Unmatched routes: Javalin's default 404 has a plain-text body; make it match
+        // our error shape. The attribute guard keeps this from clobbering bodies our
+        // own exception handlers already wrote.
+        app.error(404, ctx -> {
+            if (ctx.attribute(HANDLED) == null) {
+                respond(ctx, 404, "NOT_FOUND", "no route for " + ctx.method() + " " + ctx.path(), null);
+            }
+        });
+    }
+
+    private static void respond(Context ctx, int status, String code, String message,
+                                List<ValidationException.FieldError> fields) {
+        ctx.attribute(HANDLED, Boolean.TRUE);
+        ctx.status(status).json(new ErrorResponse(code, message, ctx.attribute(CorrelationId.CTX_ATTRIBUTE), fields));
+    }
+}

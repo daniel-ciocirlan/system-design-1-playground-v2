@@ -1,0 +1,31 @@
+package com.rockthecode.ticketing;
+
+import com.rockthecode.ticketing.config.AppConfig;
+import org.testcontainers.containers.PostgreSQLContainer;
+
+/**
+ * One real Postgres container shared across the whole test JVM (started lazily,
+ * reaped by Testcontainers' Ryuk on JVM exit). Never H2 — the SQL under test is
+ * the SQL that runs in production.
+ */
+public final class TestDatabase {
+
+    private static PostgreSQLContainer<?> container;
+
+    private TestDatabase() {}
+
+    public static synchronized PostgreSQLContainer<?> get() {
+        if (container == null) {
+            container = new PostgreSQLContainer<>("postgres:16");
+            container.start();
+        }
+        return container;
+    }
+
+    /** AppConfig pointing at the container. httpPort is unused: tests start Javalin on port 0. */
+    public static AppConfig config() {
+        PostgreSQLContainer<?> pg = get();
+        return new AppConfig(pg.getJdbcUrl(), pg.getUsername(), pg.getPassword(),
+                4, 5_000, 1_000, 0, "INFO");
+    }
+}

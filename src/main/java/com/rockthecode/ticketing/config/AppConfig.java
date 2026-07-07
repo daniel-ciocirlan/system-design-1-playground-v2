@@ -1,0 +1,123 @@
+package com.rockthecode.ticketing.config;
+
+import java.io.IOException;
+import java.io.Reader;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Properties;
+import java.util.Set;
+
+/**
+ * All runtime configuration, read from a properties file and validated at boot.
+ * A misconfigured process must die immediately with a clear message instead of
+ * limping into runtime 500s — see {@link #load(Path)}.
+ */
+public record AppConfig(
+        String dbUrl,
+        String dbUser,
+        String dbPassword,
+        int dbPoolSize,
+        long dbConnectionTimeoutMs,
+        long dbValidationTimeoutMs,
+        int httpPort,
+        String logLevel
+) {
+
+    private static final Set<String> LOG_LEVELS = Set.of("TRACE", "DEBUG", "INFO", "WARN", "ERROR");
+
+    /** Reads and validates the config file. Any problem is fatal. */
+    public static AppConfig load(Path path) {
+        if (!Files.isReadable(path)) {
+            throw new InvalidConfigException(List.of(
+                    "config file not found or unreadable: " + path.toAbsolutePath()));
+        }
+        Properties properties = new Properties();
+        try (Reader reader = Files.newBufferedReader(path)) {
+            properties.load(reader);
+        } catch (IOException e) {
+            throw new InvalidConfigException(List.of(
+                    "failed to read config file " + path.toAbsolutePath() + ": " + e.getMessage()));
+        }
+        return fromProperties(properties);
+    }
+
+    /**
+     * Validates every setting. Collects ALL problems before failing, so an operator
+     * fixes the whole file in one pass instead of playing whack-a-mole with one
+     * error per restart.
+     */
+    public static AppConfig fromProperties(Properties properties) {
+        List<String> errors = new ArrayList<>();
+
+        String dbUrl = required(properties, "db.url", errors);
+        String dbUser = required(properties, "db.user", errors);
+        String dbPassword = required(properties, "db.password", errors);
+        if (dbUrl != null && !dbUrl.startsWith("jdbc:postgresql:")) {
+            errors.add("db.url must be a jdbc:postgresql: URL, got '" + dbUrl + "'");
+        }
+
+        int dbPoolSize = intProp(properties, "db.pool-size", 10, 1, 100, errors);
+        long connectionTimeoutMs = longProp(properties, "db.connection-timeout-ms", 5_000, 250, 60_000, errors);
+        long validationTimeoutMs = longProp(properties, "db.validation-timeout-ms", 1_000, 250, 10_000, errors);
+        if (validationTimeoutMs > connectionTimeoutMs) {
+            errors.add("db.validation-timeout-ms (" + validationTimeoutMs
+                    + ") must not exceed db.connection-timeout-ms (" + connectionTimeoutMs + ")");
+        }
+
+        int httpPort = intProp(properties, "http.port", 8080, 1, 65_535, errors);
+
+        String logLevel = properties.getProperty("log.level", "INFO").trim().toUpperCase();
+        if (!LOG_LEVELS.contains(logLevel)) {
+            errors.add("log.level must be one of " + LOG_LEVELS + ", got '" + logLevel + "'");
+        }
+
+        if (!errors.isEmpty()) {
+            throw new InvalidConfigException(errors);
+        }
+        return new AppConfig(dbUrl, dbUser, dbPassword, dbPoolSize,
+                connectionTimeoutMs, validationTimeoutMs, httpPort, logLevel);
+    }
+
+    private static String required(Properties properties, String key, List<String> errors) {
+        String value = properties.getProperty(key);
+        if (value == null || value.isBlank()) {
+            errors.add("required property " + key + " is missing");
+            return null;
+        }
+        return value.trim();
+    }
+
+    private static int intProp(Properties properties, String key, int defaultValue,
+                               int min, int max, List<String> errors) {
+        return (int) longProp(properties, key, defaultValue, min, max, errors);
+    }
+
+    private static long longProp(Properties properties, String key, long defaultValue,
+                                 long min, long max, List<String> errors) {
+        String raw = properties.getProperty(key);
+        if (raw == null || raw.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            long value = Long.parseLong(raw.trim());
+            if (value < min || value > max) {
+                errors.add(key + " must be between " + min + " and " + max + ", got " + value);
+                return defaultValue;
+            }
+            return value;
+        } catch (NumberFormatException e) {
+            errors.add(key + " must be an integer, got '" + raw + "'");
+            return defaultValue;
+        }
+    }
+
+    /** For log lines: everything except the password. */
+    public String describe() {
+        return "dbUrl=" + dbUrl + ", dbUser=" + dbUser + ", dbPoolSize=" + dbPoolSize
+                + ", dbConnectionTimeoutMs=" + dbConnectionTimeoutMs
+                + ", dbValidationTimeoutMs=" + dbValidationTimeoutMs
+                + ", httpPort=" + httpPort + ", logLevel=" + logLevel;
+    }
+}
