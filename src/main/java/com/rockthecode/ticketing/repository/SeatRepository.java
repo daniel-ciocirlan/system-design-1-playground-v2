@@ -76,6 +76,13 @@ public final class SeatRepository {
                 .execute();
     }
 
+    /** Releases claimed seats after a declined payment (naive blind write, like markSold). */
+    public int markAvailable(Handle handle, List<Long> seatIds) {
+        return handle.createUpdate("update seats set status = 'AVAILABLE' where id in (<seatIds>)")
+                .bindList("seatIds", seatIds)
+                .execute();
+    }
+
     public int countByStatus(Handle handle, long eventId, SeatStatus status) {
         return handle.createQuery(
                         "select count(*) from seats where event_id = :eventId and status = :status")

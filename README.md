@@ -1,26 +1,33 @@
 # Ticketing — S0 baseline
 
 A small, production-shaped event-ticketing backend: organizers own events, events have
-a real seat map with pricing tiers, and clients browse availability and book tickets.
-A **section** is a named area of an event's venue and comes in two kinds: `SEATED`
-("Balcony A" — rows of individually sold seats) and `STANDING` ("Golden Circle" — no
-seats, a capacity sold as standing tickets). Booking is a **naive direct write** — one
-service-layer transaction that checks availability (seat status / remaining standing
-capacity) and writes. That naivety is deliberate:
-this service is the S0 baseline of a system-design course, and later stations exist to
-expose and fix exactly the weaknesses this version ships with. Keep it naive.
+a real seat map with pricing tiers, customers log in, pick tickets, and pay through a
+payment gateway. A **section** is a named area of an event's venue and comes in two
+kinds: `SEATED` ("Balcony A" — rows of individually sold seats) and `STANDING`
+("Golden Circle" — no seats, a capacity sold as standing tickets). Checkout is a
+**naive three-step flow**: one service-layer transaction claims the tickets and
+creates a `PENDING` booking, the gateway is charged synchronously, and a second
+transaction settles the booking `CONFIRMED` or `FAILED`. That naivety is deliberate:
+this service is the S0 baseline of a system-design course, and later stations exist
+to expose and fix exactly the weaknesses this version ships with. Keep it naive.
 
 This is an intentionally **framework-free** baseline: no Spring, no DI container, no
 ORM. Every connection, transaction boundary, and dependency is wired by hand so the
-mechanics stay visible.
+mechanics stay visible. The "payment gateway" is `payment-sim`, a ~150-line fake
+Stripe in this repo (fixed 100ms latency, configurable decline rate) that runs as its
+own container.
 
 ## Run it
 
 ```bash
-docker compose up --build -d     # postgres + app; app is healthy only once /ready passes
-./gradlew seed                   # deterministic catalog: 5 organizers, 50 events, ~62k seats + ~18k standing capacity, partial sales
-curl localhost:8080/events | jq  # browse
+docker compose up --build -d     # postgres + payment-sim + app; app healthy only once /ready passes
+./gradlew seed                   # deterministic catalog: 50 events, ~62k seats + standing, 200 customers, partial sales
+open http://localhost:8080       # demo storefront (log in: ada@example.com / demo)
+curl localhost:8080/events | jq  # or browse the API directly
 ```
+
+The storefront is one static HTML page (vanilla JS, no build step) served by the app —
+a camera lens on the API, not a deliverable. View-source is the code.
 
 The app runs Flyway migrations at boot and refuses to start (exit non-zero) if the
 config file is missing/invalid or the database is unreachable. The seed task refuses to
@@ -69,11 +76,22 @@ handle to one or more repository methods, and commits or rolls back as a unit �
 see `BookingService.book`. Repositories never open transactions. A later station
 depends on this boundary staying visible and service-owned.
 
-Known-naive by design (do not fix in S0): booking is check-then-write with no holds,
-on both ticket kinds — under concurrency two requests can both pass the availability
-check, so the same seat can be sold twice (`booking_seats.seat_id` is deliberately not
-unique) and a standing section can be oversold past capacity (deliberately no DB-level
-capacity guard). A later station demonstrates and fixes this.
+Known-naive by design (do not fix in S0):
+- **Check-then-write races** on both ticket kinds — under concurrency two requests can
+  both pass the availability check, so a seat can sell twice
+  (`booking_seats.seat_id` deliberately not unique) and a standing section can
+  oversell (deliberately no DB capacity guard).
+- **PENDING leaks** — if the gateway times out or the process dies mid-checkout, the
+  PENDING booking keeps its seats forever; there is no sweeper. (These are proto-holds;
+  a later station formalizes them.)
+- **Double charges** — a client that times out and retries creates a second booking
+  and a second charge for the same intent; there are no idempotency keys.
+- **Unheard charges** — if the gateway completes a charge *after* our timeout, money
+  is taken with no confirmed booking and no `payments` row on our side; only the
+  gateway knows, and there is no reconciliation.
+- **In-memory sessions** — login tokens live in a HashMap: correct on exactly one
+  instance (horizontal scaling will break login) and wiped by every restart (every
+  deploy logs everyone out). Both are the point.
 
 ## Configuration (properties file, validated at boot)
 
@@ -92,6 +110,11 @@ path. Validation is fail-fast and reports **all** problems at once.
 | `db.validation-timeout-ms` | no | `1000` | must be ≤ connection timeout |
 | `http.port` | no | `8080` | |
 | `log.level` | no | `INFO` | applied to the root logger at boot |
+| `payment.base-url` | no | `http://localhost:9090` | the payment gateway (payment-sim) |
+| `payment.timeout-ms` | no | `2000` | charge call timeout; on timeout the booking stays PENDING |
+
+payment-sim has its own knobs (env): `PAYMENT_LATENCY_MS` (default 100 — pinned and
+deterministic, a lab control) and `PAYMENT_DECLINE_RATE` (default 0.0).
 
 Seed against a different database: `./gradlew seed -PconfigFile=path/to/other.properties`.
 
@@ -111,14 +134,21 @@ Seed against a different database: `./gradlew seed -PconfigFile=path/to/other.pr
 
 ## Endpoints
 
-| Method | Path | Notes |
-|---|---|---|
-| GET | `/events?limit=&offset=` | paginated list |
-| GET | `/events/{id}` | detail + sections/tiers summary |
-| GET | `/events/{id}/availability` | full seat map with statuses + standing capacity per section |
-| POST | `/events/{id}/bookings` | `{customerName, seatIds[], standing: [{sectionId, quantity}]}` — any mix, → 201, 409 on conflict |
-| GET | `/organizers/{id}/events` | events per organizer |
-| GET | `/health`, `/ready` | liveness / readiness |
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| POST | `/auth/login` | — | `{email, password}` → `{token, customer}` (bearer token) |
+| GET | `/auth/me` | ✓ | current customer |
+| GET | `/events?limit=&offset=` | — | paginated list |
+| GET | `/events/{id}` | — | detail + sections/tiers summary |
+| GET | `/events/{id}/availability` | — | full seat map with statuses + standing capacity per section |
+| POST | `/events/{id}/bookings` | ✓ | `{seatIds[], standing: [{sectionId, quantity}]}` — any mix → 201 CONFIRMED, 409 conflict, 402 declined, 502 gateway down |
+| GET | `/me/bookings` | ✓ | the customer's bookings with status |
+| GET | `/organizers/{id}/events` | — | events per organizer |
+| GET | `/health`, `/ready` | — | liveness / readiness |
+| GET | `/` | — | demo storefront (static page) |
+
+Seeded demo login: `ada@example.com` / `demo` (plus `customer1..199@example.com`, same
+password — k6 logs in as these).
 
 ## Dependencies beyond the pinned stack
 

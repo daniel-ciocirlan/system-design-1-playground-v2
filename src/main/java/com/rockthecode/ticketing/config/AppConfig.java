@@ -22,7 +22,9 @@ public record AppConfig(
         long dbConnectionTimeoutMs,
         long dbValidationTimeoutMs,
         int httpPort,
-        String logLevel
+        String logLevel,
+        String paymentBaseUrl,
+        long paymentTimeoutMs
 ) {
 
     private static final Set<String> LOG_LEVELS = Set.of("TRACE", "DEBUG", "INFO", "WARN", "ERROR");
@@ -73,11 +75,18 @@ public record AppConfig(
             errors.add("log.level must be one of " + LOG_LEVELS + ", got '" + logLevel + "'");
         }
 
+        String paymentBaseUrl = properties.getProperty("payment.base-url", "http://localhost:9090").trim();
+        if (!paymentBaseUrl.startsWith("http://") && !paymentBaseUrl.startsWith("https://")) {
+            errors.add("payment.base-url must be an http(s) URL, got '" + paymentBaseUrl + "'");
+        }
+        long paymentTimeoutMs = longProp(properties, "payment.timeout-ms", 2_000, 100, 30_000, errors);
+
         if (!errors.isEmpty()) {
             throw new InvalidConfigException(errors);
         }
         return new AppConfig(dbUrl, dbUser, dbPassword, dbPoolSize,
-                connectionTimeoutMs, validationTimeoutMs, httpPort, logLevel);
+                connectionTimeoutMs, validationTimeoutMs, httpPort, logLevel,
+                paymentBaseUrl, paymentTimeoutMs);
     }
 
     private static String required(Properties properties, String key, List<String> errors) {
@@ -118,6 +127,7 @@ public record AppConfig(
         return "dbUrl=" + dbUrl + ", dbUser=" + dbUser + ", dbPoolSize=" + dbPoolSize
                 + ", dbConnectionTimeoutMs=" + dbConnectionTimeoutMs
                 + ", dbValidationTimeoutMs=" + dbValidationTimeoutMs
-                + ", httpPort=" + httpPort + ", logLevel=" + logLevel;
+                + ", httpPort=" + httpPort + ", logLevel=" + logLevel
+                + ", paymentBaseUrl=" + paymentBaseUrl + ", paymentTimeoutMs=" + paymentTimeoutMs;
     }
 }

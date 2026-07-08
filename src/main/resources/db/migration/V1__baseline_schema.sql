@@ -6,6 +6,15 @@ create table organizers (
     created_at timestamptz not null default now()
 );
 
+create table customers (
+    id            bigint generated always as identity primary key,
+    email         text not null unique,
+    full_name     text not null,
+    -- PBKDF2 (JDK-only, no bcrypt dependency): "pbkdf2$<iterations>$<b64 salt>$<b64 hash>"
+    password_hash text not null,
+    created_at    timestamptz not null default now()
+);
+
 create table events (
     id           bigint generated always as identity primary key,
     organizer_id bigint not null references organizers (id),
@@ -29,11 +38,23 @@ create table pricing_tiers (
 
 create index idx_pricing_tiers_event on pricing_tiers (event_id);
 
+-- A section is a named area of the venue with a kind: SEATED (rows of individually
+-- sold seats, priced per seat) or STANDING (no seats; a capacity sold as standing
+-- tickets, one price for the whole area — e.g. "Golden Circle").
 create table sections (
-    id       bigint generated always as identity primary key,
-    event_id bigint not null references events (id),
-    name     text not null,
-    unique (event_id, name)
+    id                bigint generated always as identity primary key,
+    event_id          bigint not null references events (id),
+    name              text not null,
+    kind              text not null default 'SEATED' check (kind in ('SEATED', 'STANDING')),
+    standing_capacity integer check (standing_capacity > 0),
+    pricing_tier_id   bigint references pricing_tiers (id),
+    unique (event_id, name),
+    -- each kind uses exactly its own columns; invalid shapes are unrepresentable
+    constraint chk_sections_kind_shape check (
+        (kind = 'SEATED' and standing_capacity is null and pricing_tier_id is null)
+        or
+        (kind = 'STANDING' and standing_capacity is not null and pricing_tier_id is not null)
+    )
 );
 
 create index idx_sections_event on sections (event_id);
@@ -65,15 +86,24 @@ create index idx_seats_event_status on seats (event_id, status);
 create index idx_seats_row on seats (row_id);
 create index idx_seats_tier on seats (pricing_tier_id);
 
+-- Booking lifecycle (naive, synchronous checkout):
+--   txn 1: claim inventory + insert PENDING   ->   charge the gateway (request thread
+--   waits)   ->   txn 2: CONFIRMED, or FAILED + inventory released.
+-- A crash or gateway timeout between the two transactions leaves a PENDING booking
+-- holding its seats forever — there is DELIBERATELY no sweeper in S0. A later station
+-- (S5) formalizes these proto-holds with TTLs and background reclamation.
 create table bookings (
     id                bigint generated always as identity primary key,
     event_id          bigint not null references events (id),
-    customer_name     text not null,
+    customer_id       bigint not null references customers (id),
+    status            text not null default 'PENDING' check (status in ('PENDING', 'CONFIRMED', 'FAILED')),
     total_minor_units bigint not null check (total_minor_units >= 0),
     created_at        timestamptz not null default now()
 );
 
 create index idx_bookings_event on bookings (event_id);
+create index idx_bookings_customer on bookings (customer_id);
+create index idx_bookings_status on bookings (status);
 
 create table booking_seats (
     booking_id        bigint not null references bookings (id),
@@ -87,3 +117,33 @@ create table booking_seats (
 -- and this index is where that anomaly becomes visible (two bookings, one seat).
 -- A later station introduces the fix. Do not "correct" this in S0.
 create index idx_booking_seats_seat on booking_seats (seat_id);
+
+-- One row per standing ticket sold (each ticket is an individual thing — scannable at
+-- the door). Sold count for a section = count(*) here.
+create table standing_tickets (
+    id                bigint generated always as identity primary key,
+    booking_id        bigint not null references bookings (id),
+    section_id        bigint not null references sections (id),
+    price_minor_units integer not null check (price_minor_units >= 0)
+);
+
+create index idx_standing_tickets_section on standing_tickets (section_id);
+create index idx_standing_tickets_booking on standing_tickets (booking_id);
+
+-- DELIBERATELY no capacity guard on standing sales (no trigger, no constraint on the
+-- count): S0's booking does a naive count-then-insert, so concurrent bookings can
+-- oversell a standing section. A later station fixes it. Do not "correct" it in S0.
+
+-- One row per charge ATTEMPT against the gateway. A retried, timed-out checkout that
+-- charges twice shows up here as two rows for one intent — that evidence is the point
+-- (a later station introduces idempotency keys).
+create table payments (
+    id                 bigint generated always as identity primary key,
+    booking_id         bigint not null references bookings (id),
+    amount_minor_units bigint not null check (amount_minor_units >= 0),
+    status             text not null check (status in ('SUCCEEDED', 'DECLINED')),
+    gateway_payment_id text not null,
+    created_at         timestamptz not null default now()
+);
+
+create index idx_payments_booking on payments (booking_id);

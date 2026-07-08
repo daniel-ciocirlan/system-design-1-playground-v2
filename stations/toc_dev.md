@@ -13,11 +13,11 @@ exists, because the recording shows the failure first.
 
 | Item | State |
 |---|---|
-| Last completed milestone | **M0 (S0)** — built and verified in full |
+| Last completed milestone | **M0 (S0) including the M0.5 "legit app" pass** — auth, synchronous checkout via payment-sim, demo storefront UI, single consolidated V1 migration, authenticated k6. Built and verified in full |
 | Next milestone | **M1 (S1)** — not started |
-| Git | repo on `master`, commits exist; **no tags yet** — before starting M1, commit the pending `stations/` docs and tag the S0 state as `s0` |
-| Compose stack | may be stopped; DB volume may hold a seeded catalog (seed refuses to re-run; `docker compose down -v` resets) |
-| Baseline numbers | concrete figures in the M0 note below (30s smoke: p95 ≈ 12ms @ 70 rps, zero failures); `stations/s0.md` §8 says to capture the full 2m run on camera — not yet recorded |
+| Git | repo on `master`; **no tags yet** — before starting M1, commit the working tree and tag as `s0` |
+| Compose stack | postgres + payment-sim + app; may be stopped; DB volume may hold a seeded catalog (seed refuses to re-run; `docker compose down -v` resets) |
+| Baseline numbers | **Official 2m run recorded in `stations/s0.md`**: create_booking p95 116ms (= 100ms pinned gateway + ~16ms ours), availability p95 13.7ms, login p95 49.8ms, 69.7 rps, zero failures — S12's closing ritual compares against these |
 
 **The project in one paragraph.** Event-ticketing backend for a system-design course:
 Java 21, Javalin 6, JDBI 3 + HikariCP, Flyway, PostgreSQL 16, Gradle (Kotlin DSL),
@@ -27,10 +27,16 @@ Spring, no DI container, no ORM, no codegen — all wiring is manual in
 services → controllers). **Transactions are owned by the service layer**; repositories
 take a `Handle` and only run SQL — never break this. Config comes from a properties
 file (`config/application.properties` by default, path as first program arg; compose
-mounts `config/docker.properties` over that path), NOT env vars. Booking is
-**deliberately naive** — check-then-write, no unique constraint on
-`booking_seats.seat_id`, no standing-capacity guard, no holds. These are course fuel:
-do not fix them outside their stations (M2, M5).
+mounts `config/docker.properties` over that path), NOT env vars. Customers log in
+(PBKDF2 + in-memory sessions), checkout charges the `payment-sim` gateway (a Gradle
+subproject + compose container; pinned 100ms latency, decline knob) in a naive
+three-step flow: txn1 claim + PENDING → sync charge → txn2 CONFIRMED/FAILED. A demo
+storefront (static page in `src/main/resources/public/`, no build step) serves at `/`.
+**Seven deliberate naiveties are course fuel — do not fix outside their stations:**
+seat double-sell + standing oversell (M2), double-charge-on-retry/no-idempotency (M4),
+charge-succeeded-after-timeout/no-reconciliation (M4/M5), PENDING-leak/no-sweeper (M5),
+session-wipe-on-restart (M7), in-memory sessions vs. scale-out (M8).
+Demo login: `ada@example.com` / `demo`; k6 uses `customer1..N@example.com` / `demo`.
 
 **File map.** `src/main/java/com/rockthecode/ticketing/` — packages `http` (controllers,
 ErrorMapper, CorrelationId), `service` (EventService, BookingService + domain
@@ -96,13 +102,18 @@ integer minor units; transaction boundaries stay in the service layer.
 
 ---
 
-## M0 (S0) — Inheritance ✅ DONE (tag `s0` still to be created — see status board)
+## M0 (S0) — Inheritance ✅ DONE incl. M0.5 (tag `s0` still to be created — see status board)
 
-Built and verified: seat maps + standing sections, naive check-then-write booking,
-file-based config, ops triad, correlation IDs, JSON logs, graceful drain, Flyway V1+V2,
-deterministic seed (61,903 seats + 17,900 standing, ~24%/15% pre-sold), Testcontainers
-ITs (7), k6 baseline (p95 ≈ 12ms @ 70 rps). Loaded fuel in place: no unique constraint
-on `booking_seats.seat_id`, no standing capacity guard, no holds.
+Built and verified: seat maps + standing sections; customer login (PBKDF2, in-memory
+sessions); naive three-step checkout (claim PENDING → sync 100ms gateway charge →
+settle) against the payment-sim subproject; demo storefront UI (static, no build);
+single consolidated Flyway V1; file-based config; ops triad, correlation IDs, JSON
+logs, graceful drain; deterministic seed (~60k seats + ~22k standing, 200 customers,
+partial sales with payment rows); 11 Testcontainers ITs incl. decline, gateway-down
+PENDING leak, and 401s; authenticated k6 baseline with latency-budget thresholds
+(booking p95 < 100+150). Loaded fuel in place and pinned by tests: no unique
+constraint on booking_seats.seat_id, no capacity guard, no sweeper, no idempotency
+keys, in-memory sessions.
 
 ---
 
@@ -221,14 +232,20 @@ Plant the in-memory-store debt deliberately.
   `Authorization: Bearer`; reads stay public. 401/403 join the error catalog.
   Threat-model checklist in `docs/security.md` (token storage, rotation, logging —
   what we do / defer).
-- Retry break demo: partner-sim gains a 100ms client timeout + retry; a `pg_sleep`
-  toggle (or toxiproxy later) makes the first request slow → double booking before
-  keys, single after.
+- Retry break demo: partner-sim gains a client timeout + retry; crank payment-sim's
+  `PAYMENT_LATENCY_MS` above that timeout → the retry creates a SECOND booking and a
+  SECOND charge for one intent — two SUCCEEDED rows in `payments`, money taken twice
+  (S0 planted this; M4 collects it).
+- Reconciliation variant (deliberate S0 gap, named in BookingService's catch block):
+  when OUR `payment.timeout-ms` fires but the gateway completes the charge afterwards,
+  money is taken with no confirmed booking and no payments row — only the gateway
+  knows. Demonstrate with payment-sim logs vs. our DB; the full fix (reconciliation /
+  gateway-side idempotency keys) is scoped here or deferred to M5 — decide at build.
 
 **Acceptance (before → after):**
-- Before: timeout-retry demo creates 2 bookings for 1 intent (SQL shows both).
-  After: same demo → 1 booking, retry receives the identical stored response
-  (byte-compared).
+- Before: timeout-retry demo creates 2 bookings + 2 charges for 1 intent (SQL shows
+  both payment rows). After: same demo → 1 booking, 1 charge, retry receives the
+  identical stored response (byte-compared).
 - Concurrent same-key IT: 16 threads, one booking row, 15 replays.
 - Unauthenticated write → 401 with structured body; partner-sim carries its token.
 
@@ -236,7 +253,11 @@ Plant the in-memory-store debt deliberately.
 
 ## M5 (S5) — Deferred work (holds + outbox webhooks)
 
-**Scope:** the async pillar. Two features, two breaks, one machinery lesson.
+**Scope:** the async pillar. Formalize S0's accidental proto-holds (PENDING bookings
+that leak seats) into real holds with TTL + sweeper; add outbox-driven webhooks.
+The leak break already exists in production shape: stop payment-sim under load and
+count stuck PENDING bookings (`gatewayDownLeavesPendingBookingHoldingSeats` pins it —
+this station changes that test's expectations).
 
 **Work:**
 - Migration V6: `holds(id, event_id, expires_at, status, created_at)` +
@@ -304,11 +325,18 @@ and expand-contract (zero dropped requests). Minimal multi-instance serving arri
 here as enabling infra.
 
 **Work:**
-- The change: extract `customers` from `bookings.customer_name` (new table, FK,
-  dedupe) — genuinely breaking for the old code.
+- The change: split `customers.full_name` into `first_name` + `last_name` (with
+  backfill and a NOT NULL contract) — genuinely breaking for the old readers/writers.
+  (Re-picked: the original candidate, extracting a customers table, has existed since
+  S0's checkout.)
 - Enabling infra: nginx in compose + `app` scaled to 2 replicas; health-gated
   rolling restart script (`deploy.sh`: start new, wait ready, drain old — uses the
   S0 graceful shutdown for its payoff moment).
+- **nginx MUST use sticky sessions (`ip_hash`)** — S0's in-memory SessionStore breaks
+  under round-robin, and that reveal belongs to S8, not here. Stickiness defers it.
+  What M7 DOES surface: sessions are wiped by restarts, so the rolling deploy drops
+  zero requests and still logs every customer out — operational success, product
+  failure. Name it, show it in the storefront, leave the fix for S8.
 - Naive branch (throwaway): single `ALTER TABLE`+code swap under k6 → measure the
   error/lock window (long lock simulated via added `NOT VALID`-less constraint +
   volume).
@@ -338,9 +366,11 @@ collect the M4 in-memory debt; hit the pool-math wall.
   flips one event to ON_SALE at test start).
 - Compose: parameterized app replicas behind nginx (from M7); Postgres
   `max_connections` deliberately set low-realistic (e.g., 100).
-- Demo 1 (state): flip `idempotency.store=memory`, run on-sale with retries across
-  2 instances → double bookings return (the M4 debt, collected on camera). Flip to
-  db → gone. Then prune the memory option for good.
+- Demo 1 (state): scale to 2 instances behind nginx → **login breaks live** (S0's
+  in-memory SessionStore: half of every logged-in user's requests are 401 — show it
+  in the storefront, it's visceral). Also flip `idempotency.store=memory` to show the
+  quieter version of the same disease. Fix: externalize sessions (DB or Redis) —
+  then prune the memory options for good.
 - Demo 2 (scaling curve): throughput/p99 at 1→2→4→8 replicas; identify the plateau
   and attribute it (hot rows + serialization on the event's seats — use M6 dashboard).
 - Demo 3 (pool math): 8 replicas × pool 16 vs max_connections=100 → connection

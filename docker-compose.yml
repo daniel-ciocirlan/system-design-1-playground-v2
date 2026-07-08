@@ -15,6 +15,23 @@ services:
       timeout: 2s
       retries: 30
 
+  # fake payment gateway: fixed 100ms latency (a parked wait, flat under any load —
+  # deliberate lab control so measured degradation is always OURS), 0% declines.
+  payment-sim:
+    build:
+      context: .
+      dockerfile: payment-sim/Dockerfile
+    environment:
+      PAYMENT_LATENCY_MS: "100"
+      PAYMENT_DECLINE_RATE: "0.0"
+    ports:
+      - "9090:9090"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9090/health"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+
   app:
     build: .
     ports:
@@ -25,6 +42,8 @@ services:
       - ./config/docker.properties:/app/config/application.properties:ro
     depends_on:
       postgres:
+        condition: service_healthy
+      payment-sim:
         condition: service_healthy
     # readiness, not just depends_on: the app is "up" only once /ready says the
     # pool can actually reach the database.

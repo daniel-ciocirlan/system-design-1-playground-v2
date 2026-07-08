@@ -5,7 +5,8 @@ import java.time.Instant;
 public record Booking(
         long id,
         long eventId,
-        String customerName,
+        long customerId,
+        BookingStatus status,
         long totalMinorUnits,
         Instant createdAt
 ) {}

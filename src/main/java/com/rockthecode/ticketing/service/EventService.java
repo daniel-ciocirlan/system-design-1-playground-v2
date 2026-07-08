@@ -112,7 +112,8 @@ public final class EventService {
                 int remaining = Math.max(0, capacity - sold);
                 sectionModels.add(new EventAvailability.SectionAvailability(
                         info.id(), info.name(), SectionKind.STANDING, remaining, List.of(),
-                        new EventAvailability.StandingAvailability(capacity, sold, remaining)));
+                        new EventAvailability.StandingAvailability(capacity, sold, remaining,
+                                info.priceMinorUnits())));
                 totalCapacity += capacity;
                 availableCapacity += remaining;
             } else {

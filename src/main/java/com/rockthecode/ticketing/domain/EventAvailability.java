@@ -31,7 +31,8 @@ public record EventAvailability(
             StandingAvailability standing
     ) {}
 
-    public record StandingAvailability(int capacity, int sold, int remaining) {}
+    /** Standing sections price at section level — the price ships with the availability. */
+    public record StandingAvailability(int capacity, int sold, int remaining, int priceMinorUnits) {}
 
     public record RowAvailability(long id, String label, List<SeatView> seats) {}
 

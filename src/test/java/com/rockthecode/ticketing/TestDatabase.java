@@ -23,9 +23,14 @@ public final class TestDatabase {
     }
 
     /** AppConfig pointing at the container. httpPort is unused: tests start Javalin on port 0. */
-    public static AppConfig config() {
+    public static AppConfig config(String paymentBaseUrl) {
         PostgreSQLContainer<?> pg = get();
         return new AppConfig(pg.getJdbcUrl(), pg.getUsername(), pg.getPassword(),
-                4, 5_000, 1_000, 0, "INFO");
+                4, 5_000, 1_000, 0, "INFO", paymentBaseUrl, 1_000);
+    }
+
+    /** For tests that never touch the payment path: gateway pointed at a dead port. */
+    public static AppConfig config() {
+        return config("http://localhost:9");
     }
 }

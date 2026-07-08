@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<!--
+  Demo storefront — a camera lens on the API, not a product.
+  One page, vanilla JS, no build step: view-source IS the codebase.
+  Talks only to the public API: /auth/login, /events, /events/{id}/availability,
+  POST /events/{id}/bookings, /me/bookings.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RockTickets</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <div class="brand" onclick="showEvents()">🎫 Rock<span>Tickets</span></div>
+    <nav id="nav">
+      <button id="nav-bookings" class="ghost hidden" onclick="showMyBookings()">My tickets</button>
+      <span id="who" class="who hidden"></span>
+      <button id="nav-login" onclick="showLogin()">Log in</button>
+      <button id="nav-logout" class="ghost hidden" onclick="logout()">Log out</button>
+    </nav>
+  </header>
+
+  <main id="main">
+    <!-- login -->
+    <section id="view-login" class="card narrow hidden">
+      <h2>Log in</h2>
+      <label>Email <input id="login-email" type="email" value="ada@example.com"></label>
+      <label>Password <input id="login-password" type="password" value="demo"></label>
+      <button class="primary" onclick="login()">Log in</button>
+      <p class="hint">Demo account: <code>ada@example.com</code> / <code>demo</code></p>
+      <p id="login-error" class="error hidden"></p>
+    </section>
+
+    <!-- event list -->
+    <section id="view-events" class="hidden">
+      <h2>Upcoming events</h2>
+      <div id="event-grid" class="grid"></div>
+    </section>
+
+    <!-- event detail / seat map -->
+    <section id="view-event" class="hidden">
+      <button class="ghost" onclick="showEvents()">&larr; All events</button>
+      <div class="event-head">
+        <div>
+          <h2 id="ev-name"></h2>
+          <p id="ev-meta" class="muted"></p>
+        </div>
+        <div id="ev-tiers" class="tiers"></div>
+      </div>
+      <p class="muted small">Click seats to select them. <button class="ghost small" onclick="refreshEvent()">↻ Refresh availability</button></p>
+      <div id="seatmap"></div>
+    </section>
+
+    <!-- my bookings -->
+    <section id="view-bookings" class="hidden">
+      <h2>My tickets</h2>
+      <div id="bookings-list"></div>
+    </section>
+  </main>
+
+  <!-- checkout drawer -->
+  <aside id="cart" class="hidden">
+    <h3>Checkout</h3>
+    <ul id="cart-lines"></ul>
+    <div class="total"><span>Total</span><strong id="cart-total"></strong></div>
+    <button id="pay-btn" class="primary" onclick="pay()">Pay now</button>
+    <p id="cart-error" class="error hidden"></p>
+    <p class="hint">Payment is processed by the gateway — expect ~100&nbsp;ms.</p>
+  </aside>
+
+  <div id="toast" class="hidden"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

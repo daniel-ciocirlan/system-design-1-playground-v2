@@ -32,6 +32,9 @@ dependencies {
     implementation("ch.qos.logback:logback-classic:1.5.18")
     runtimeOnly("net.logstash.logback:logstash-logback-encoder:8.1")
 
+    // why: integration tests charge against the REAL payment-sim, not a mock —
+    // the contract under test is the one that runs in compose.
+    testImplementation(project(":payment-sim"))
     testImplementation(platform("org.junit:junit-bom:5.11.4"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")

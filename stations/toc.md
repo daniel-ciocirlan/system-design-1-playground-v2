@@ -25,13 +25,18 @@ inserted; former S5–S11 become S6–S12.)*
 
 ## S0 — Inheritance
 
-Working booking backend: list/view/book, seat maps (sections → rows → seats) plus
-standing sections, one Postgres, naive check-then-write booking, ops triad, JSON
-logs, k6 baseline. **The naivety is loaded fuel**, all of it named in code comments:
-the seat double-sell (`booking_seats.seat_id` deliberately not unique), the standing
-oversell (deliberately no capacity guard), and the deliberate *absence* of holds.
-No break yet — S0 exists to be understood, measured, and later broken.
-**Seeds:** everything.
+Working ticketing product: seat maps (sections → rows → seats) plus standing
+sections, customer login, and a synchronous checkout through a fake payment gateway
+(payment-sim: pinned 100ms latency, decline knob). Demo storefront (one static page —
+a camera lens, not a deliverable). One Postgres, ops triad, JSON logs, authenticated
+k6 baseline with an explicit latency budget (booking p95 = 100ms gateway + our work).
+**The naivety is loaded fuel**, all of it named in code comments: the seat
+double-sell (no unique index — S2), the standing oversell (no capacity guard — S2),
+the PENDING-booking leak when the gateway dies (no sweeper — S5), the double-charge
+on client retry plus its uglier sibling, the charge that succeeds after we hung up
+(no idempotency keys, no reconciliation — S4/S5), and in-memory login sessions
+(wiped by every restart — S7; correct on exactly one instance — S8). No break yet —
+S0 exists to be understood, measured, and later broken. **Seeds:** everything.
 
 ## S1 — The shape of the data (contested)
 
@@ -80,24 +85,30 @@ cursor pagination, with the "API is forever" stakes felt.
 
 ## S4 — Retries & auth (resolved, compressed)
 
-**Req:** reliable partner writes + real authn/z. **Break:** a timed-out retry
-double-books. **Branches:** idempotency-key placement (applied callback to S1's
+**Req:** reliable partner writes + real authn/z for the integration surface.
+**Break:** a timed-out checkout retried creates a second booking AND a second
+**charge** — it's money now, and the `payments` table shows both rows for one intent
+(S0 planted this). The timeout variant is worse: the gateway completed the charge
+*after* we hung up — money taken, booking PENDING, no record on our side.
+Reconciliation, felt. **Branches:** idempotency-key placement (applied callback to S1's
 immutable fact) — and *where the key store lives*: an in-memory map is the tempting
-branch, and it works… on one instance. Sessions vs. tokens for the two consumer
-types. **Preferred:** idempotency keys on create, persisted next to the booking;
-tokens for the partner, with a threat-model lab pass.
+branch, and it works… on one instance, exactly like S0's session store. Partner
+tokens vs. customer sessions: two consumer types, two auth models, made explicit.
+**Preferred:** idempotency keys on create, persisted next to the booking; tokens for
+the partner, with a threat-model lab pass.
 **Seeds:** the partner also wants to be *told* things — outbound delivery is coming.
-And if anyone chose the in-memory key store, S8 will collect the debt.
+And every in-memory store standing after this station is debt S8 collects.
 
 ## S5 — Deferred work (resolved) *(new)*
 
-**Req:** two at once. Buyers get a 5-minute hold before confirming — the mechanic S0
-deliberately withheld, delivered at last. Partners get webhook notifications when
-bookings land.
-**Break, twice:** (1) the webhook is sent inside the booking transaction — booking
-p99 is now coupled to a third party's latency, and bookings *fail* when the
-partner's endpoint is down; (2) holds expire via an inline "is it stale?" check —
-abandoned holds leak, and a hot event can no longer sell out.
+**Req:** two at once. Buyers get a real 5-minute hold before paying — formalizing the
+accidental proto-holds S0 already ships (PENDING bookings that leak seats when the
+gateway dies). Partners get webhook notifications when bookings land.
+**Break, twice:** (1) the synchronous charge means booking p99 is coupled to the
+gateway (turn the sim's latency knob up and watch), and a webhook sent inline would
+double the coupling; (2) the PENDING leak, demonstrated at last: kill payment-sim
+under load, count the seats stuck in limbo with no expiry — a hot event can no
+longer sell out.
 **Branches:** for delivery — synchronous call vs. job table vs. queue; for expiry —
 inline check vs. sweeper vs. delayed jobs; and in both cases, *where the fact of
 record is written*.
@@ -133,10 +144,12 @@ constraint retroactively justifies S1's model — the one-way-door lesson, felt.
 **Req:** not uniform 10× — *one event goes on sale at 10:00 and everyone arrives in
 the same minute.* This domain's signature traffic shape is a spike aimed at hot rows.
 **Predict:** add instances — does it help?
-**Break, twice:** (1) in-process state means instance #2 doesn't help — including the
-S4 in-memory idempotency store, whose retry-safety silently regresses the moment a
-retry lands on a different instance; (2) after state is externalized, instances
-scale but *contention doesn't* — the hot rows are still hot, and the pool math bites:
+**Break, twice:** (1) in-process state means instance #2 doesn't just not-help, it
+*breaks login* — S0's in-memory sessions land half of every user's requests on an
+instance that never heard of their token ("we added a server and everyone got logged
+out"), plus any surviving in-memory idempotency store silently drops retry-safety;
+(2) after state is externalized, instances scale but *contention doesn't* — the hot
+rows are still hot, and the pool math bites:
 N instances × pool size collides with `max_connections` (the visible fixed pool from
 S0 was always going to become this trap).
 **Branches:** stateful vs. stateless under identical load (config flag); then pooling

@@ -1,6 +1,7 @@
 package com.rockthecode.ticketing.seed;
 
 import com.rockthecode.ticketing.App;
+import com.rockthecode.ticketing.auth.Passwords;
 import com.rockthecode.ticketing.config.AppConfig;
 import com.rockthecode.ticketing.config.InvalidConfigException;
 import org.flywaydb.core.Flyway;
@@ -36,6 +37,9 @@ public final class SeedMain {
 
     private static final int ORGANIZER_COUNT = 5;
     private static final int EVENT_COUNT = 50;
+    private static final int CUSTOMER_COUNT = 200;
+    public static final String DEMO_EMAIL = "ada@example.com";
+    public static final String DEMO_PASSWORD = "demo";
 
     private static final String[] ORGANIZERS = {
             "Northlight Productions", "Bluebird Events Co.", "Cascade Live",
@@ -118,6 +122,9 @@ public final class SeedMain {
         System.out.println("Seeding catalog (deterministic, seed=" + RNG_SEED + ") ...");
 
         List<Long> organizerIds = jdbi.withHandle(SeedMain::insertOrganizers);
+        List<Long> customerIds = jdbi.withHandle(h -> insertCustomers(h, rng));
+        System.out.printf("  %d customers created (password for all: %s; try %s)%n",
+                customerIds.size(), DEMO_PASSWORD, DEMO_EMAIL);
 
         long totalSeats = 0;
         long totalSold = 0;
@@ -127,7 +134,7 @@ public final class SeedMain {
         for (int i = 0; i < EVENT_COUNT; i++) {
             int eventIndex = i;
             EventStats stats = jdbi.inTransaction(handle ->
-                    insertEvent(handle, rng, eventIndex, organizerIds));
+                    insertEvent(handle, rng, eventIndex, organizerIds, customerIds));
             totalSeats += stats.seats;
             totalSold += stats.sold;
             totalStandingCapacity += stats.standingCapacity;
@@ -161,7 +168,29 @@ public final class SeedMain {
         return batch.executePreparedBatch("id").mapTo(Long.class).list();
     }
 
-    private static EventStats insertEvent(Handle handle, Random rng, int index, List<Long> organizerIds) {
+    /**
+     * Everyone gets the same demo password so the storefront and k6 can log in.
+     * why: hashes are computed per customer with individual salts anyway — same cost
+     * as real registrations (~50ms each), which keeps the login-latency numbers honest.
+     */
+    private static List<Long> insertCustomers(Handle handle, Random rng) {
+        PreparedBatch batch = handle.prepareBatch(
+                "insert into customers (email, full_name, password_hash) values (:email, :fullName, :hash)");
+        batch.bind("email", DEMO_EMAIL)
+                .bind("fullName", "Ada Lovelace")
+                .bind("hash", Passwords.hash(DEMO_PASSWORD))
+                .add();
+        for (int i = 1; i < CUSTOMER_COUNT; i++) {
+            batch.bind("email", "customer" + i + "@example.com")
+                    .bind("fullName", pick(rng, FIRST_NAMES) + " " + pick(rng, LAST_NAMES))
+                    .bind("hash", Passwords.hash(DEMO_PASSWORD))
+                    .add();
+        }
+        return batch.executePreparedBatch("id").mapTo(Long.class).list();
+    }
+
+    private static EventStats insertEvent(Handle handle, Random rng, int index,
+                                          List<Long> organizerIds, List<Long> customerIds) {
         // round-robin ownership so every organizer has a comparable catalog
         long organizerId = organizerIds.get(index % organizerIds.size());
         String name = ACTS[index % ACTS.length] + " — " + pick(rng, EVENT_SUFFIXES);
@@ -206,11 +235,13 @@ public final class SeedMain {
         int bookingCount = 0;
 
         // --- standing section: ~40% of events lead with one (e.g. "Golden Circle"),
-        //     priced at the top tier, sold as standing tickets against a capacity ---
+        //     priced at ITS OWN tier (sections.pricing_tier_id — not implied by the
+        //     top tier: a Golden Circle is premium, a General Standing is not) ---
         int standingCapacity = 0;
         int standingSold = 0;
         if (rng.nextDouble() < 0.4) {
             standingCapacity = 300 + rng.nextInt(1201);
+            int standingTier = rng.nextInt(tierCount);
             long standingSectionId = handle.createQuery("""
                             insert into sections (event_id, name, kind, standing_capacity, pricing_tier_id)
                             values (:eventId, :name, 'STANDING', :capacity, :tierId)
@@ -219,12 +250,12 @@ public final class SeedMain {
                     .bind("eventId", eventId)
                     .bind("name", pick(rng, STANDING_NAMES))
                     .bind("capacity", standingCapacity)
-                    .bind("tierId", tierIds.get(0))
+                    .bind("tierId", tierIds.get(standingTier))
                     .mapTo(Long.class)
                     .one();
             standingSold = (int) (standingCapacity * soldFraction);
-            bookingCount += insertStandingBookings(handle, rng, eventId, startsAt,
-                    standingSectionId, standingSold, tierPrices[0]);
+            bookingCount += insertStandingBookings(handle, rng, eventId, customerIds, startsAt,
+                    standingSectionId, standingSold, tierPrices[standingTier]);
         }
 
         // --- seated geometry: 3-6 sections, 8-18 rows each, 12-28 seats per row ---
@@ -301,19 +332,7 @@ public final class SeedMain {
             }
             // bookings happened sometime in the weeks before the show
             OffsetDateTime createdAt = startsAt.minusDays(1 + rng.nextInt(45)).minusMinutes(rng.nextInt(1440));
-            String customer = pick(rng, FIRST_NAMES) + " " + pick(rng, LAST_NAMES);
-
-            long bookingId = handle.createQuery("""
-                            insert into bookings (event_id, customer_name, total_minor_units, created_at)
-                            values (:eventId, :customerName, :total, :createdAt)
-                            returning id
-                            """)
-                    .bind("eventId", eventId)
-                    .bind("customerName", customer)
-                    .bind("total", total)
-                    .bind("createdAt", createdAt)
-                    .mapTo(Long.class)
-                    .one();
+            long bookingId = insertConfirmedBooking(handle, rng, eventId, customerIds, total, createdAt);
 
             PreparedBatch bookingSeatBatch = handle.prepareBatch(
                     "insert into booking_seats (booking_id, seat_id, price_minor_units) values (:bookingId, :seatId, :price)");
@@ -330,28 +349,45 @@ public final class SeedMain {
         return new EventStats(seatSpecs.size(), soldCount, standingCapacity, standingSold, bookingCount);
     }
 
+    /** Every seeded booking is CONFIRMED with a matching SUCCEEDED payment row. */
+    private static long insertConfirmedBooking(Handle handle, Random rng, long eventId,
+                                               List<Long> customerIds, long total, OffsetDateTime createdAt) {
+        long customerId = customerIds.get(rng.nextInt(customerIds.size()));
+        long bookingId = handle.createQuery("""
+                        insert into bookings (event_id, customer_id, status, total_minor_units, created_at)
+                        values (:eventId, :customerId, 'CONFIRMED', :total, :createdAt)
+                        returning id
+                        """)
+                .bind("eventId", eventId)
+                .bind("customerId", customerId)
+                .bind("total", total)
+                .bind("createdAt", createdAt)
+                .mapTo(Long.class)
+                .one();
+        handle.createUpdate("""
+                        insert into payments (booking_id, amount_minor_units, status, gateway_payment_id, created_at)
+                        values (:bookingId, :amount, 'SUCCEEDED', :gatewayId, :createdAt)
+                        """)
+                .bind("bookingId", bookingId)
+                .bind("amount", total)
+                .bind("gatewayId", "pay_seed_" + bookingId)
+                .bind("createdAt", createdAt)
+                .execute();
+        return bookingId;
+    }
+
     /** Groups {@code count} standing tickets into bookings of 1-6 tickets. Returns bookings created. */
     private static int insertStandingBookings(Handle handle, Random rng, long eventId,
-                                              OffsetDateTime startsAt, long sectionId,
-                                              int count, int priceMinorUnits) {
+                                              List<Long> customerIds, OffsetDateTime startsAt,
+                                              long sectionId, int count, int priceMinorUnits) {
         int bookings = 0;
         int remaining = count;
         while (remaining > 0) {
             int groupSize = Math.min(1 + rng.nextInt(6), remaining);
             remaining -= groupSize;
             OffsetDateTime createdAt = startsAt.minusDays(1 + rng.nextInt(45)).minusMinutes(rng.nextInt(1440));
-            String customer = pick(rng, FIRST_NAMES) + " " + pick(rng, LAST_NAMES);
-            long bookingId = handle.createQuery("""
-                            insert into bookings (event_id, customer_name, total_minor_units, created_at)
-                            values (:eventId, :customerName, :total, :createdAt)
-                            returning id
-                            """)
-                    .bind("eventId", eventId)
-                    .bind("customerName", customer)
-                    .bind("total", (long) groupSize * priceMinorUnits)
-                    .bind("createdAt", createdAt)
-                    .mapTo(Long.class)
-                    .one();
+            long bookingId = insertConfirmedBooking(handle, rng, eventId, customerIds,
+                    (long) groupSize * priceMinorUnits, createdAt);
             PreparedBatch batch = handle.prepareBatch(
                     "insert into standing_tickets (booking_id, section_id, price_minor_units) values (:bookingId, :sectionId, :price)");
             for (int i = 0; i < groupSize; i++) {

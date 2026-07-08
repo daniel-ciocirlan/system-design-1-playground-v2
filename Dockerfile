@@ -4,9 +4,11 @@ WORKDIR /src
 # why: copying build files first lets Docker cache the dependency download layer
 # across source-only changes.
 COPY settings.gradle.kts build.gradle.kts ./
+COPY payment-sim/build.gradle.kts ./payment-sim/build.gradle.kts
 RUN gradle --no-daemon --console=plain dependencies --configuration runtimeClasspath > /dev/null || true
 COPY src ./src
-RUN gradle --no-daemon --console=plain installDist
+COPY payment-sim ./payment-sim
+RUN gradle --no-daemon --console=plain :installDist
 
 # Runtime stage: plain JRE plus curl for the compose healthcheck.
 FROM eclipse-temurin:21-jre-jammy

@@ -2,6 +2,7 @@ package com.rockthecode.ticketing.http;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rockthecode.ticketing.auth.SessionStore;
 import com.rockthecode.ticketing.domain.BookingConfirmation;
 import com.rockthecode.ticketing.domain.StandingOrder;
 import com.rockthecode.ticketing.http.dto.BookingRequest;
@@ -19,17 +20,18 @@ import java.util.Set;
 public final class BookingController {
 
     private static final int MAX_TICKETS_PER_BOOKING = 10;
-    private static final int MAX_CUSTOMER_NAME_LENGTH = 200;
-
     private final BookingService bookings;
+    private final SessionStore sessions;
     private final ObjectMapper objectMapper;
 
-    public BookingController(BookingService bookings, ObjectMapper objectMapper) {
+    public BookingController(BookingService bookings, SessionStore sessions, ObjectMapper objectMapper) {
         this.bookings = bookings;
+        this.sessions = sessions;
         this.objectMapper = objectMapper;
     }
 
     public void create(Context ctx) {
+        long customerId = sessions.requireCustomer(ctx);
         long eventId = Params.pathLong(ctx, "id");
         BookingRequest request = parseBody(ctx);
         validate(request);
@@ -38,9 +40,13 @@ public final class BookingController {
                 : request.standing().stream()
                         .map(item -> new StandingOrder(item.sectionId(), item.quantity()))
                         .toList();
-        BookingConfirmation confirmation =
-                bookings.book(eventId, request.customerName().trim(), seatIds, standing);
+        BookingConfirmation confirmation = bookings.book(customerId, eventId, seatIds, standing);
         ctx.status(201).json(confirmation);
+    }
+
+    public void myBookings(Context ctx) {
+        long customerId = sessions.requireCustomer(ctx);
+        ctx.json(bookings.bookingsForCustomer(customerId));
     }
 
     // why: we parse the body ourselves instead of using ctx.bodyAsClass so that a
@@ -55,13 +61,6 @@ public final class BookingController {
 
     private static void validate(BookingRequest request) {
         List<FieldError> errors = new ArrayList<>();
-
-        String name = request.customerName();
-        if (name == null || name.isBlank()) {
-            errors.add(new FieldError("customerName", "must not be blank"));
-        } else if (name.length() > MAX_CUSTOMER_NAME_LENGTH) {
-            errors.add(new FieldError("customerName", "must be at most " + MAX_CUSTOMER_NAME_LENGTH + " characters"));
-        }
 
         List<Long> seatIds = request.seatIds() == null ? List.of() : request.seatIds();
         List<BookingRequest.StandingItem> standing = request.standing() == null ? List.of() : request.standing();

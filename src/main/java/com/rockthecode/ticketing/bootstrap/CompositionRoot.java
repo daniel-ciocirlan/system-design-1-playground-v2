@@ -4,15 +4,20 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.rockthecode.ticketing.auth.SessionStore;
 import com.rockthecode.ticketing.config.AppConfig;
+import com.rockthecode.ticketing.http.AuthController;
 import com.rockthecode.ticketing.http.BookingController;
 import com.rockthecode.ticketing.http.EventController;
 import com.rockthecode.ticketing.http.OrganizerController;
 import com.rockthecode.ticketing.ops.HealthController;
 import com.rockthecode.ticketing.ops.RequestTracker;
+import com.rockthecode.ticketing.payment.PaymentGateway;
 import com.rockthecode.ticketing.repository.BookingRepository;
+import com.rockthecode.ticketing.repository.CustomerRepository;
 import com.rockthecode.ticketing.repository.EventRepository;
 import com.rockthecode.ticketing.repository.OrganizerRepository;
+import com.rockthecode.ticketing.repository.PaymentRepository;
 import com.rockthecode.ticketing.repository.SeatRepository;
 import com.rockthecode.ticketing.repository.SectionRepository;
 import com.rockthecode.ticketing.service.BookingService;
@@ -43,6 +48,8 @@ public final class CompositionRoot implements AutoCloseable {
     private final Jdbi jdbi;
     private final ObjectMapper objectMapper;
     private final RequestTracker requestTracker;
+    private final SessionStore sessionStore;
+    private final AuthController authController;
     private final EventController eventController;
     private final BookingController bookingController;
     private final OrganizerController organizerController;
@@ -55,28 +62,38 @@ public final class CompositionRoot implements AutoCloseable {
         Jdbi jdbi = Jdbi.create(dataSource);
         ObjectMapper objectMapper = createObjectMapper();
         RequestTracker requestTracker = new RequestTracker();
+        // why: sessions are in-memory ON PURPOSE — correct on one instance, and the
+        // break a later station (horizontal scaling) is built to collect.
+        SessionStore sessionStore = new SessionStore();
+        PaymentGateway paymentGateway =
+                new PaymentGateway(config.paymentBaseUrl(), config.paymentTimeoutMs(), objectMapper);
 
         // --- repositories (SQL only; no transaction management) ---
         EventRepository eventRepository = new EventRepository();
         SeatRepository seatRepository = new SeatRepository();
         SectionRepository sectionRepository = new SectionRepository();
         BookingRepository bookingRepository = new BookingRepository();
+        PaymentRepository paymentRepository = new PaymentRepository();
+        CustomerRepository customerRepository = new CustomerRepository();
         OrganizerRepository organizerRepository = new OrganizerRepository();
 
         // --- services (own the transaction boundaries) ---
         EventService eventService =
                 new EventService(jdbi, eventRepository, seatRepository, sectionRepository, organizerRepository);
-        BookingService bookingService =
-                new BookingService(jdbi, eventRepository, seatRepository, sectionRepository, bookingRepository);
+        BookingService bookingService = new BookingService(jdbi, eventRepository, seatRepository,
+                sectionRepository, bookingRepository, paymentRepository, paymentGateway);
 
         // --- http handlers ---
+        AuthController authController =
+                new AuthController(jdbi, customerRepository, sessionStore, objectMapper);
         EventController eventController = new EventController(eventService);
-        BookingController bookingController = new BookingController(bookingService, objectMapper);
+        BookingController bookingController =
+                new BookingController(bookingService, sessionStore, objectMapper);
         OrganizerController organizerController = new OrganizerController(eventService);
         HealthController healthController = new HealthController(dataSource, requestTracker);
 
-        return new CompositionRoot(dataSource, jdbi, objectMapper, requestTracker,
-                eventController, bookingController, organizerController, healthController);
+        return new CompositionRoot(dataSource, jdbi, objectMapper, requestTracker, sessionStore,
+                authController, eventController, bookingController, organizerController, healthController);
     }
 
     private static HikariDataSource createPool(AppConfig config) {
@@ -118,17 +135,28 @@ public final class CompositionRoot implements AutoCloseable {
     }
 
     private CompositionRoot(HikariDataSource dataSource, Jdbi jdbi, ObjectMapper objectMapper,
-                            RequestTracker requestTracker, EventController eventController,
+                            RequestTracker requestTracker, SessionStore sessionStore,
+                            AuthController authController, EventController eventController,
                             BookingController bookingController, OrganizerController organizerController,
                             HealthController healthController) {
         this.dataSource = dataSource;
         this.jdbi = jdbi;
         this.objectMapper = objectMapper;
         this.requestTracker = requestTracker;
+        this.sessionStore = sessionStore;
+        this.authController = authController;
         this.eventController = eventController;
         this.bookingController = bookingController;
         this.organizerController = organizerController;
         this.healthController = healthController;
+    }
+
+    public SessionStore sessionStore() {
+        return sessionStore;
+    }
+
+    public AuthController authController() {
+        return authController;
     }
 
     public Jdbi jdbi() {

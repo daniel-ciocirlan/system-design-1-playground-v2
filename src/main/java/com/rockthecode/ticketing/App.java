@@ -73,6 +73,8 @@ public final class App {
             // platform-thread pool, and thread-local things like the MDC just work.
             cfg.useVirtualThreads = true;
             cfg.jsonMapper(new JavalinJackson(root.objectMapper(), true));
+            // the demo storefront: one static page, no build step — view-source is the code
+            cfg.staticFiles.add("/public");
         });
 
         // Filter order matters and is explicit: correlation id first (so every later
@@ -93,10 +95,13 @@ public final class App {
 
         server.get("/health", root.healthController()::health);
         server.get("/ready", root.healthController()::ready);
+        server.post("/auth/login", root.authController()::login);
+        server.get("/auth/me", root.authController()::me);
         server.get("/events", root.eventController()::list);
         server.get("/events/{id}", root.eventController()::detail);
         server.get("/events/{id}/availability", root.eventController()::availability);
-        server.post("/events/{id}/bookings", root.bookingController()::create);
+        server.post("/events/{id}/bookings", root.bookingController()::create);   // auth required
+        server.get("/me/bookings", root.bookingController()::myBookings);         // auth required
         server.get("/organizers/{id}/events", root.organizerController()::listEvents);
 
         ErrorMapper.install(server);

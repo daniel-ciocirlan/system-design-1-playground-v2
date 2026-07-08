@@ -7,6 +7,7 @@ import java.util.List;
 public record BookingConfirmation(
         long bookingId,
         long eventId,
+        BookingStatus status,
         List<Long> seatIds,
         List<StandingOrder> standing,
         long totalMinorUnits,
