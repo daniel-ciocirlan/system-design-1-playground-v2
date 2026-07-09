@@ -8,11 +8,6 @@
 //
 // Run: docker compose --profile load run --rm k6 run /scripts/conflict.js
 //      (DURATION=10s to shorten)
-//
-// NOTE: this demonstrates the *detected* race — one transaction commits before the
-// other's check. Crank the rate high enough and you will start minting the
-// UNdetected race (both checks pass before either write): the S0 double-sell.
-// That demo belongs to station S2 — check with labs/s2/anomalies.sql when it exists.
 
 import http from 'k6/http';
 import { check, fail } from 'k6';

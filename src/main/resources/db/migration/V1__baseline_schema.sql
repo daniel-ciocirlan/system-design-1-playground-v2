@@ -86,12 +86,9 @@ create index idx_seats_event_status on seats (event_id, status);
 create index idx_seats_row on seats (row_id);
 create index idx_seats_tier on seats (pricing_tier_id);
 
--- Booking lifecycle (naive, synchronous checkout):
---   txn 1: claim inventory + insert PENDING   ->   charge the gateway (request thread
---   waits)   ->   txn 2: CONFIRMED, or FAILED + inventory released.
--- A crash or gateway timeout between the two transactions leaves a PENDING booking
--- holding its seats forever — there is DELIBERATELY no sweeper in S0. A later station
--- (S5) formalizes these proto-holds with TTLs and background reclamation.
+-- Checkout lifecycle: a booking is created PENDING while inventory is claimed, the
+-- gateway is charged, then the booking settles CONFIRMED (paid) or FAILED (declined,
+-- inventory released).
 create table bookings (
     id                bigint generated always as identity primary key,
     event_id          bigint not null references events (id),
@@ -113,9 +110,6 @@ create table booking_seats (
     primary key (booking_id, seat_id)
 );
 
--- DELIBERATELY not unique: S0's naive check-then-write booking can sell a seat twice,
--- and this index is where that anomaly becomes visible (two bookings, one seat).
--- A later station introduces the fix. Do not "correct" this in S0.
 create index idx_booking_seats_seat on booking_seats (seat_id);
 
 -- One row per standing ticket sold (each ticket is an individual thing — scannable at
@@ -130,13 +124,7 @@ create table standing_tickets (
 create index idx_standing_tickets_section on standing_tickets (section_id);
 create index idx_standing_tickets_booking on standing_tickets (booking_id);
 
--- DELIBERATELY no capacity guard on standing sales (no trigger, no constraint on the
--- count): S0's booking does a naive count-then-insert, so concurrent bookings can
--- oversell a standing section. A later station fixes it. Do not "correct" it in S0.
-
--- One row per charge ATTEMPT against the gateway. A retried, timed-out checkout that
--- charges twice shows up here as two rows for one intent — that evidence is the point
--- (a later station introduces idempotency keys).
+-- One row per charge attempt against the gateway.
 create table payments (
     id                 bigint generated always as identity primary key,
     booking_id         bigint not null references bookings (id),

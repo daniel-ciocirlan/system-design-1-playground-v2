@@ -62,8 +62,6 @@ public final class CompositionRoot implements AutoCloseable {
         Jdbi jdbi = Jdbi.create(dataSource);
         ObjectMapper objectMapper = createObjectMapper();
         RequestTracker requestTracker = new RequestTracker();
-        // why: sessions are in-memory ON PURPOSE — correct on one instance, and the
-        // break a later station (horizontal scaling) is built to collect.
         SessionStore sessionStore = new SessionStore();
         PaymentGateway paymentGateway =
                 new PaymentGateway(config.paymentBaseUrl(), config.paymentTimeoutMs(), objectMapper);
@@ -103,8 +101,8 @@ public final class CompositionRoot implements AutoCloseable {
         hikari.setUsername(config.dbUser());
         hikari.setPassword(config.dbPassword());
         hikari.setMaximumPoolSize(config.dbPoolSize());
-        // why: fixed-size pool (min == max) — predictable behavior under load beats saving
-        // a few idle connections, and later stations reason about pool saturation.
+        // why: fixed-size pool (min == max) — predictable behavior under load beats
+        // saving a few idle connections.
         hikari.setMinimumIdle(config.dbPoolSize());
         hikari.setConnectionTimeout(config.dbConnectionTimeoutMs());
         hikari.setValidationTimeout(config.dbValidationTimeoutMs());

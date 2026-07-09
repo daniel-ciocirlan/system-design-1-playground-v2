@@ -68,9 +68,7 @@ public final class BookingRepository {
         batch.execute();
     }
 
-    // why: the naive decline path treats ticket lines as cart contents and deletes
-    // them (the FAILED booking row + payment row remain as the record). S5 replaces
-    // this with a proper state machine where lines are immutable facts.
+    /** Declined checkout: the ticket lines go; the FAILED booking + payment row remain as the record. */
     public void deleteTicketLines(Handle handle, long bookingId) {
         handle.createUpdate("delete from booking_seats where booking_id = :id").bind("id", bookingId).execute();
         handle.createUpdate("delete from standing_tickets where booking_id = :id").bind("id", bookingId).execute();

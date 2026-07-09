@@ -17,7 +17,7 @@ import java.util.Optional;
 
 /**
  * Login for the storefront. Verifies PBKDF2 credentials, issues an opaque bearer
- * token held in the (deliberately in-memory) SessionStore.
+ * token held in the SessionStore.
  */
 public final class AuthController {
 

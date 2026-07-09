@@ -32,10 +32,12 @@ mounts `config/docker.properties` over that path), NOT env vars. Customers log i
 subproject + compose container; pinned 100ms latency, decline knob) in a naive
 three-step flow: txn1 claim + PENDING → sync charge → txn2 CONFIRMED/FAILED. A demo
 storefront (static page in `src/main/resources/public/`, no build step) serves at `/`.
-**Seven deliberate naiveties are course fuel — do not fix outside their stations:**
-seat double-sell + standing oversell (M2), double-charge-on-retry/no-idempotency (M4),
-charge-succeeded-after-timeout/no-reconciliation (M4/M5), PENDING-leak/no-sweeper (M5),
-session-wipe-on-restart (M7), in-memory sessions vs. scale-out (M8).
+**Planted weaknesses are course fuel — do not fix outside their stations.** They are
+DELIBERATELY invisible in student-facing artifacts: code comments, README, and the
+leak-pinning test were scrubbed (2026-07-09). The single source of truth is the
+**instructor-only registry at the bottom of `stations/s0.md`** — 8 items with code
+locations, detonation recipes, and owning stations. Keep code/README/tests free of
+any hint when working on milestones; update the registry when a station burns an item.
 Demo login: `ada@example.com` / `demo`; k6 uses `customer1..N@example.com` / `demo`.
 
 **File map.** `src/main/java/com/rockthecode/ticketing/` — packages `http` (controllers,
@@ -111,9 +113,10 @@ single consolidated Flyway V1; file-based config; ops triad, correlation IDs, JS
 logs, graceful drain; deterministic seed (~60k seats + ~22k standing, 200 customers,
 partial sales with payment rows); 11 Testcontainers ITs incl. decline, gateway-down
 PENDING leak, and 401s; authenticated k6 baseline with latency-budget thresholds
-(booking p95 < 100+150). Loaded fuel in place and pinned by tests: no unique
-constraint on booking_seats.seat_id, no capacity guard, no sweeper, no idempotency
-keys, in-memory sessions.
+(booking p95 < 100+150). Loaded fuel in place but INVISIBLE to students — all
+confessing comments, the README naive-list, and the gateway-down leak test were
+scrubbed; the instructor-only registry at the bottom of `stations/s0.md` tracks all
+8 planted weaknesses with locations and detonation recipes. 10 ITs green.
 
 ---
 
@@ -236,7 +239,7 @@ Plant the in-memory-store debt deliberately.
   `PAYMENT_LATENCY_MS` above that timeout → the retry creates a SECOND booking and a
   SECOND charge for one intent — two SUCCEEDED rows in `payments`, money taken twice
   (S0 planted this; M4 collects it).
-- Reconciliation variant (deliberate S0 gap, named in BookingService's catch block):
+- Reconciliation variant (deliberate S0 gap — registry item #4 in s0.md):
   when OUR `payment.timeout-ms` fires but the gateway completes the charge afterwards,
   money is taken with no confirmed booking and no payments row — only the gateway
   knows. Demonstrate with payment-sim logs vs. our DB; the full fix (reconciliation /
@@ -256,8 +259,9 @@ Plant the in-memory-store debt deliberately.
 **Scope:** the async pillar. Formalize S0's accidental proto-holds (PENDING bookings
 that leak seats) into real holds with TTL + sweeper; add outbox-driven webhooks.
 The leak break already exists in production shape: stop payment-sim under load and
-count stuck PENDING bookings (`gatewayDownLeavesPendingBookingHoldingSeats` pins it —
-this station changes that test's expectations).
+count stuck PENDING bookings (registry item #5 in s0.md; its pinning test was scrubbed
+from student-visible code — this station reintroduces coverage with the FIXED
+expectations: expiry + reclamation).
 
 **Work:**
 - Migration V6: `holds(id, event_id, expires_at, status, created_at)` +

@@ -7,17 +7,7 @@ import java.util.Base64;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
-/**
- * Login sessions: opaque bearer token -> customer id.
- *
- * why IN-MEMORY, deliberately: this is correct on exactly one instance. The moment a
- * later station scales the app horizontally, half of every user's requests land on an
- * instance that has never heard of their token — "we added a server and everyone got
- * logged out." Corollary, also deliberate: sessions don't survive a restart, so every
- * deploy logs every customer out (station S7's rolling deploy will surface this).
- * That break belongs to stations S7/S8; do not move this to the database or Redis
- * before then.
- */
+/** Login sessions: opaque bearer token -> customer id. */
 public final class SessionStore {
 
     private static final SecureRandom RANDOM = new SecureRandom();

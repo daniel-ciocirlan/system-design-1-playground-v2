@@ -5,11 +5,10 @@ a real seat map with pricing tiers, customers log in, pick tickets, and pay thro
 payment gateway. A **section** is a named area of an event's venue and comes in two
 kinds: `SEATED` ("Balcony A" — rows of individually sold seats) and `STANDING`
 ("Golden Circle" — no seats, a capacity sold as standing tickets). Checkout is a
-**naive three-step flow**: one service-layer transaction claims the tickets and
-creates a `PENDING` booking, the gateway is charged synchronously, and a second
-transaction settles the booking `CONFIRMED` or `FAILED`. That naivety is deliberate:
-this service is the S0 baseline of a system-design course, and later stations exist
-to expose and fix exactly the weaknesses this version ships with. Keep it naive.
+three-step flow: one service-layer transaction claims the tickets and creates a
+`PENDING` booking, the gateway is charged, and a second transaction settles the
+booking `CONFIRMED` or `FAILED`. This service is the S0 baseline of a system-design
+course — the starting point every later chapter builds on.
 
 This is an intentionally **framework-free** baseline: no Spring, no DI container, no
 ORM. Every connection, transaction boundary, and dependency is wired by hand so the
@@ -73,25 +72,7 @@ Everything is wired by hand in `bootstrap/CompositionRoot.java` — construction
 **The rule that must not be broken:** transaction boundaries live in the **service
 layer**. A service method opens the transaction (`jdbi.inTransaction(...)`), passes the
 handle to one or more repository methods, and commits or rolls back as a unit —
-see `BookingService.book`. Repositories never open transactions. A later station
-depends on this boundary staying visible and service-owned.
-
-Known-naive by design (do not fix in S0):
-- **Check-then-write races** on both ticket kinds — under concurrency two requests can
-  both pass the availability check, so a seat can sell twice
-  (`booking_seats.seat_id` deliberately not unique) and a standing section can
-  oversell (deliberately no DB capacity guard).
-- **PENDING leaks** — if the gateway times out or the process dies mid-checkout, the
-  PENDING booking keeps its seats forever; there is no sweeper. (These are proto-holds;
-  a later station formalizes them.)
-- **Double charges** — a client that times out and retries creates a second booking
-  and a second charge for the same intent; there are no idempotency keys.
-- **Unheard charges** — if the gateway completes a charge *after* our timeout, money
-  is taken with no confirmed booking and no `payments` row on our side; only the
-  gateway knows, and there is no reconciliation.
-- **In-memory sessions** — login tokens live in a HashMap: correct on exactly one
-  instance (horizontal scaling will break login) and wiped by every restart (every
-  deploy logs everyone out). Both are the point.
+see `BookingService.book`. Repositories never open transactions.
 
 ## Configuration (properties file, validated at boot)
 

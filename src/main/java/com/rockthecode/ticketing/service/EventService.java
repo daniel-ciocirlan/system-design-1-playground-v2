@@ -107,8 +107,6 @@ public final class EventService {
             if (info.kind() == SectionKind.STANDING) {
                 int capacity = info.standingCapacity();
                 int sold = standingSold.getOrDefault(info.id(), 0);
-                // why: Math.max — the naive booking can oversell a standing section, and
-                // availability should report 0 remaining, not a negative number.
                 int remaining = Math.max(0, capacity - sold);
                 sectionModels.add(new EventAvailability.SectionAvailability(
                         info.id(), info.name(), SectionKind.STANDING, remaining, List.of(),

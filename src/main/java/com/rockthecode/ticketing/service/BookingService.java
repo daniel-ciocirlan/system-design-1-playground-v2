@@ -30,18 +30,11 @@ import java.util.stream.Collectors;
 
 /**
  * The write path. THE transaction boundaries of this codebase live here, in the
- * service layer. The naive checkout is three visible steps:
+ * service layer. Checkout is three steps:
  *
- *   txn 1  claim inventory (check-then-write) + insert booking PENDING
- *   ---    charge the gateway SYNCHRONOUSLY — no transaction open, but the request
- *          thread waits, so our p99 contains the gateway's latency (S5 fuel)
+ *   txn 1  claim inventory + insert booking PENDING
+ *   ---    charge the gateway (no transaction open during the external call)
  *   txn 2  settle: CONFIRMED, or FAILED + inventory released
- *
- * Failure modes shipped on purpose:
- *   - gateway timeout/crash between txn 1 and txn 2 -> booking stays PENDING and its
- *     seats stay claimed forever (no sweeper in S0; S5 formalizes these proto-holds)
- *   - a client that times out and retries creates a SECOND booking and a SECOND
- *     charge for the same intent (no idempotency keys in S0; S4 earns them)
  */
 public final class BookingService {
 
@@ -77,20 +70,13 @@ public final class BookingService {
         Claim claim = jdbi.inTransaction(handle ->
                 claimInventory(handle, customerId, eventId, seatIds, standing));
 
-        // ----- synchronous charge — the request thread waits on someone else's
-        // computer. Deliberate: closing txn 1 first means no pooled connection is
-        // held during the wait, but the latency coupling remains (S5's break).
+        // why: txn 1 is committed before the charge so no pooled DB connection is
+        // held while waiting on an external service.
         PaymentGateway.ChargeResult charge;
         try {
             charge = gateway.charge(claim.total(), "booking-" + claim.bookingId());
         } catch (PaymentGatewayException e) {
-            // why: naive — nothing is rolled back. The PENDING booking keeps its
-            // seats claimed with no expiry. Worse: on a TIMEOUT the gateway may have
-            // completed the charge after we hung up — money taken, no confirmed
-            // booking, and no payments row on our side; only the gateway knows.
-            // S0 has no sweeper and no reconciliation, on purpose (S4/S5 fuel).
-            log.warn("gateway unreachable; booking {} left PENDING with inventory claimed",
-                    claim.bookingId(), e);
+            log.warn("gateway unreachable; booking {} left PENDING", claim.bookingId(), e);
             throw new PaymentUnavailableException(claim.bookingId(), e);
         }
 
@@ -165,11 +151,6 @@ public final class BookingService {
             }
         }
 
-        // why: DELIBERATE check-then-write race, on both ticket kinds. Between the
-        // checks above and the writes below, a concurrent transaction (READ COMMITTED)
-        // can pass the same checks — a seat gets sold twice, a standing section gets
-        // oversold past capacity. This is S0's intentional naivety; a later station
-        // makes it fail visibly and fixes it.
         if (!seatIds.isEmpty()) {
             seats.markSold(handle, seatIds);
         }

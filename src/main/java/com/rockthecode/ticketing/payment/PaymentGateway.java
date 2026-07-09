@@ -10,12 +10,8 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 
 /**
- * HTTP client for the external payment gateway (payment-sim in this course).
- * Plain JDK HttpClient — the call, its timeout, and its failure modes are all visible.
- *
- * The booking path calls {@link #charge} SYNCHRONOUSLY on the request thread — that
- * coupling (our p99 contains their latency) is deliberate S0 naivety; station S5
- * restructures it.
+ * HTTP client for the external payment gateway. Plain JDK HttpClient — the call,
+ * its timeout, and its failure modes are all visible.
  */
 public final class PaymentGateway {
 

@@ -21,9 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The checkout path end-to-end over real HTTP against real Postgres and the REAL
- * payment-sim: login -> claim -> charge -> settle, including declines, the
- * gateway-down PENDING leak (deliberate S0 behavior, pinned by test), and the
- * error contract (401/402/404/409/400/502) with correlation-id echo.
+ * payment-sim: login -> claim -> charge -> settle, including declines and the
+ * error contract (401/402/404/409/400) with correlation-id echo.
  */
 class BookingFlowIT {
 
@@ -154,46 +153,6 @@ class BookingFlowIT {
         TestPaymentSim.get().setDeclineRate(0.0);
         assertEquals(201, post("/events/" + event.eventId() + "/bookings",
                 bookingBody(seat), token).statusCode());
-    }
-
-    /**
-     * Pins the DELIBERATE S0 naivety: gateway unreachable -> 502, booking stays
-     * PENDING, seats stay claimed with no expiry. Station S5 exists to change this
-     * test's expectations.
-     */
-    @Test
-    void gatewayDownLeavesPendingBookingHoldingSeats() throws Exception {
-        try (CompositionRoot deadGatewayRoot = CompositionRoot.create(TestDatabase.config())) {
-            Javalin deadServer = App.buildServer(deadGatewayRoot).start(0);
-            try {
-                var event = Fixtures.smallEvent(deadGatewayRoot.jdbi(), 3, 2500);
-                long customerId = Fixtures.customer(deadGatewayRoot.jdbi(), "leak@test.com");
-                String token = deadGatewayRoot.sessionStore().create(customerId);
-                long seat = event.seatIds().get(0);
-
-                HttpRequest request = HttpRequest.newBuilder(
-                                URI.create("http://localhost:" + deadServer.port()
-                                        + "/events/" + event.eventId() + "/bookings"))
-                        .header("Content-Type", "application/json")
-                        .header("Authorization", "Bearer " + token)
-                        .POST(HttpRequest.BodyPublishers.ofString(bookingBody(seat)))
-                        .build();
-                HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
-
-                assertEquals(502, response.statusCode());
-                assertEquals("PAYMENT_UNAVAILABLE", json.readTree(response.body()).get("code").asText());
-
-                deadGatewayRoot.jdbi().useHandle(h -> {
-                    assertEquals("PENDING", h.createQuery("select status from bookings order by id desc limit 1")
-                            .mapTo(String.class).one());
-                    assertEquals("SOLD", h.createQuery("select status from seats where id = :id")
-                            .bind("id", seat).mapTo(String.class).one(),
-                            "seat leaked by design: claimed by a PENDING booking with no sweeper");
-                });
-            } finally {
-                deadServer.stop();
-            }
-        }
     }
 
     @Test

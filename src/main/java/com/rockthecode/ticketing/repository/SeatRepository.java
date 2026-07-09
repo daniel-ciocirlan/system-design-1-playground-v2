@@ -64,19 +64,14 @@ public final class SeatRepository {
                 .list();
     }
 
-    /**
-     * Blindly flips the given seats to SOLD.
-     * why: deliberately NOT guarded with "and status = 'AVAILABLE'". S0's booking is a
-     * naive check-then-write; the race this opens (two transactions both passing the
-     * availability check, both landing here) is the raw material for a later station.
-     */
+    /** Marks the given seats SOLD. */
     public int markSold(Handle handle, List<Long> seatIds) {
         return handle.createUpdate("update seats set status = 'SOLD' where id in (<seatIds>)")
                 .bindList("seatIds", seatIds)
                 .execute();
     }
 
-    /** Releases claimed seats after a declined payment (naive blind write, like markSold). */
+    /** Releases claimed seats after a declined payment. */
     public int markAvailable(Handle handle, List<Long> seatIds) {
         return handle.createUpdate("update seats set status = 'AVAILABLE' where id in (<seatIds>)")
                 .bindList("seatIds", seatIds)
