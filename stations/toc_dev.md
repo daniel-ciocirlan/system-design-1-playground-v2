@@ -13,11 +13,11 @@ exists, because the recording shows the failure first.
 
 | Item | State |
 |---|---|
-| Last completed milestone | **M0 (S0) including the M0.5 "legit app" pass** — auth, synchronous checkout via payment-sim, demo storefront UI, single consolidated V1 migration, authenticated k6. Built and verified in full |
-| Next milestone | **M1 (S1)** — not started |
-| Git | repo on `master`; **no tags yet** — before starting M1, commit the working tree and tag as `s0` |
-| Compose stack | postgres + payment-sim + app; may be stopped; DB volume may hold a seeded catalog (seed refuses to re-run; `docker compose down -v` resets) |
-| Baseline numbers | **Official 2m run recorded in `stations/s0.md`**: create_booking p95 116ms (= 100ms pinned gateway + ~16ms ours), availability p95 13.7ms, login p95 49.8ms, 69.7 rps, zero failures — S12's closing ritual compares against these |
+| Last completed milestone | **M1 (S1)** — venues + seat-map templates (V2 migration), all repos reworked, seed instantiates from 12 venue templates, labs/s1 (3 shapes + pgbench contention), golden contract test, 12 ITs green. Full change inventory + recording plan in `stations/s1.md` |
+| Next milestone | **M2 (S2)** — not started |
+| Git | `s0` tagged by user; M1 work uncommitted on `master` — commit + tag `s1` before M2 |
+| Compose stack | postgres + payment-sim + app; running on the V2 catalog (54,810 seats from 13,980 physical, 12 venues) |
+| Baseline numbers | S1 2m run in `stations/s1.md` §9 (availability p95 14.4ms, event_detail p95 8.4ms — honest join-tax regression documented, booking p95 117.7ms, 0 failures). S0 numbers preserved in `stations/s0.md` for the S12 ritual |
 
 **The project in one paragraph.** Event-ticketing backend for a system-design course:
 Java 21, Javalin 6, JDBI 3 + HikariCP, Flyway, PostgreSQL 16, Gradle (Kotlin DSL),

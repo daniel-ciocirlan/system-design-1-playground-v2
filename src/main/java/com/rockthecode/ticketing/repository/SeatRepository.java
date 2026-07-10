@@ -22,15 +22,20 @@ public final class SeatRepository {
     ) {}
 
     public List<AvailabilityRow> availabilityRows(Handle handle, long eventId) {
+        // per-event seat state joined back to the venue template for geometry;
+        // section_id is the per-event section row (the id the booking API uses)
         return handle.createQuery("""
-                        select sec.id as section_id, sec.name as section_name,
-                               r.id as row_id, r.label as row_label,
-                               s.id as seat_id, s.seat_number, s.pricing_tier_id, s.status
+                        select sec.id as section_id, vsec.name as section_name,
+                               vr.id as row_id, vr.label as row_label,
+                               s.id as seat_id, vseat.seat_number, s.pricing_tier_id, s.status
                         from seats s
-                        join seat_rows r on r.id = s.row_id
-                        join sections sec on sec.id = r.section_id
+                        join venue_seats vseat on vseat.id = s.venue_seat_id
+                        join venue_rows vr on vr.id = vseat.venue_row_id
+                        join venue_sections vsec on vsec.id = vr.venue_section_id
+                        join sections sec on sec.event_id = s.event_id
+                                         and sec.venue_section_id = vsec.id
                         where s.event_id = :eventId
-                        order by sec.id, r.id, s.seat_number
+                        order by sec.id, vr.id, vseat.seat_number
                         """)
                 .bind("eventId", eventId)
                 .map((rs, ctx) -> new AvailabilityRow(
@@ -47,8 +52,9 @@ public final class SeatRepository {
 
     public List<SeatWithPrice> findByIdsWithPrice(Handle handle, List<Long> seatIds) {
         return handle.createQuery("""
-                        select s.id, s.event_id, s.seat_number, s.status, s.pricing_tier_id, t.price_minor_units
+                        select s.id, s.event_id, vseat.seat_number, s.status, s.pricing_tier_id, t.price_minor_units
                         from seats s
+                        join venue_seats vseat on vseat.id = s.venue_seat_id
                         join pricing_tiers t on t.id = s.pricing_tier_id
                         where s.id in (<seatIds>)
                         order by s.id

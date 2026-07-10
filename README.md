@@ -1,8 +1,8 @@
 # Ticketing — S0 baseline
 
-A small, production-shaped event-ticketing backend: organizers own events, events have
-a real seat map with pricing tiers, customers log in, pick tickets, and pay through a
-payment gateway. A **section** is a named area of an event's venue and comes in two
+A small, production-shaped event-ticketing backend: organizers put on events at
+venues, a venue's seat map is defined once and reused across shows, customers log in,
+pick tickets, and pay through a payment gateway. A **section** is a named area of an event's venue and comes in two
 kinds: `SEATED` ("Balcony A" — rows of individually sold seats) and `STANDING`
 ("Golden Circle" — no seats, a capacity sold as standing tickets). Checkout is a
 three-step flow: one service-layer transaction claims the tickets and creates a

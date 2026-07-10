@@ -25,9 +25,10 @@ public final class SectionRepository {
     ) {}
 
     private static final String SELECT_INFO = """
-            select sec.id, sec.event_id, sec.name, sec.kind, sec.standing_capacity,
+            select sec.id, sec.event_id, vsec.name, vsec.kind, sec.standing_capacity,
                    t.price_minor_units
             from sections sec
+            join venue_sections vsec on vsec.id = sec.venue_section_id
             left join pricing_tiers t on t.id = sec.pricing_tier_id
             """;
 

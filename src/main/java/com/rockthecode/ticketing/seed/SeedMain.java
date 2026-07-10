@@ -19,9 +19,11 @@ import java.util.List;
 import java.util.Random;
 
 /**
- * Generates a realistic, deterministic demo catalog: ~5 organizers, ~50 events with
- * real seat-map geometry (sections -> rows -> seats), 3-4 pricing tiers per event,
- * and a realistic fraction of seats already SOLD with matching booking rows.
+ * Generates a realistic, deterministic demo catalog: ~12 venues with seat-map
+ * templates (geometry defined ONCE per venue), ~5 organizers, ~50 events that
+ * instantiate per-event state from their venue's template, 3-4 pricing tiers per
+ * event, ~200 customers, and a realistic fraction of tickets already sold with
+ * matching booking + payment rows.
  *
  * Deterministic by design: fixed RNG seed, fixed date anchor. Two runs against two
  * fresh databases produce the same catalog. Refuses to run against a non-empty DB.
@@ -35,7 +37,6 @@ public final class SeedMain {
     private static final long RNG_SEED = 42;
     private static final LocalDate DATE_ANCHOR = LocalDate.of(2026, 8, 1);
 
-    private static final int ORGANIZER_COUNT = 5;
     private static final int EVENT_COUNT = 50;
     private static final int CUSTOMER_COUNT = 200;
     public static final String DEMO_EMAIL = "ada@example.com";
@@ -67,12 +68,16 @@ public final class SeedMain {
             "The Foundry", "Civic Opera House", "Lakeview Dome", "Union Square Theatre",
     };
 
+    private static final String[] CITIES = {
+            "Riverton", "Marlow", "Ashford", "Bexley", "Coldwater", "Duncairn",
+            "Eastvale", "Farrow", "Glenmoor", "Halstead", "Ivybridge", "Kingsmere",
+    };
+
     private static final String[] SECTION_NAMES = {
             "Pit", "Floor", "Lower Bowl A", "Lower Bowl B", "Upper Bowl A", "Upper Bowl B",
             "Balcony A", "Balcony B", "Mezzanine", "Terrace", "Gallery", "Loge",
     };
 
-    // disjoint from SECTION_NAMES: sections are unique by (event_id, name)
     private static final String[] STANDING_NAMES = {"Golden Circle", "Front Standing", "General Standing"};
 
     private static final String[] TIER_LADDER = {"VIP", "Premium", "Standard", "Economy"};
@@ -88,6 +93,11 @@ public final class SeedMain {
             "Ionescu", "Jensen", "Kovacs", "Lindqvist", "Moretti", "Novak", "Okafor", "Petrov",
             "Quintana", "Rossi", "Silva", "Tanaka",
     };
+
+    /** A venue's reusable geometry: sections in display order, seated ones carrying seat ids. */
+    private record VenueTemplate(long venueId, String name, List<TemplateSection> sections) {}
+
+    private record TemplateSection(long venueSectionId, boolean standing, List<Long> venueSeatIds) {}
 
     public static void main(String[] args) {
         Path configPath = Path.of(args.length > 0 ? args[0] : App.DEFAULT_CONFIG_PATH);
@@ -121,6 +131,9 @@ public final class SeedMain {
         Random rng = new Random(RNG_SEED);
         System.out.println("Seeding catalog (deterministic, seed=" + RNG_SEED + ") ...");
 
+        List<VenueTemplate> venues = jdbi.inTransaction(h -> insertVenues(h, rng));
+        System.out.printf("  %d venues with seat-map templates created%n", venues.size());
+
         List<Long> organizerIds = jdbi.withHandle(SeedMain::insertOrganizers);
         List<Long> customerIds = jdbi.withHandle(h -> insertCustomers(h, rng));
         System.out.printf("  %d customers created (password for all: %s; try %s)%n",
@@ -134,7 +147,7 @@ public final class SeedMain {
         for (int i = 0; i < EVENT_COUNT; i++) {
             int eventIndex = i;
             EventStats stats = jdbi.inTransaction(handle ->
-                    insertEvent(handle, rng, eventIndex, organizerIds, customerIds));
+                    insertEvent(handle, rng, eventIndex, organizerIds, customerIds, venues));
             totalSeats += stats.seats;
             totalSold += stats.sold;
             totalStandingCapacity += stats.standingCapacity;
@@ -146,6 +159,7 @@ public final class SeedMain {
         }
 
         System.out.println("Seed complete:");
+        System.out.printf("  venues:     %d%n", venues.size());
         System.out.printf("  organizers: %d%n", organizerIds.size());
         System.out.printf("  events:     %d%n", EVENT_COUNT);
         System.out.printf("  seats:      %d (%d sold, %.1f%%)%n",
@@ -158,7 +172,69 @@ public final class SeedMain {
 
     private record EventStats(int seats, int sold, int standingCapacity, int standingSold, int bookings) {}
 
-    private record SeatSpec(long rowId, int seatNumber, int tierIndex) {}
+    // ---- venue templates: geometry exists exactly once per venue -----------------
+
+    private static List<VenueTemplate> insertVenues(Handle handle, Random rng) {
+        List<VenueTemplate> templates = new ArrayList<>();
+        for (int v = 0; v < VENUES.length; v++) {
+            long venueId = handle.createQuery(
+                            "insert into venues (name, city) values (:name, :city) returning id")
+                    .bind("name", VENUES[v])
+                    .bind("city", CITIES[v])
+                    .mapTo(Long.class)
+                    .one();
+
+            List<TemplateSection> sections = new ArrayList<>();
+
+            // ~half the venues have a standing area in front
+            if (rng.nextDouble() < 0.5) {
+                long sectionId = handle.createQuery("""
+                                insert into venue_sections (venue_id, name, kind)
+                                values (:venueId, :name, 'STANDING') returning id
+                                """)
+                        .bind("venueId", venueId)
+                        .bind("name", pick(rng, STANDING_NAMES))
+                        .mapTo(Long.class)
+                        .one();
+                sections.add(new TemplateSection(sectionId, true, List.of()));
+            }
+
+            int seatedCount = 3 + rng.nextInt(4);
+            List<String> names = new ArrayList<>(List.of(SECTION_NAMES));
+            Collections.shuffle(names, rng);
+            for (int s = 0; s < seatedCount; s++) {
+                long sectionId = handle.createQuery("""
+                                insert into venue_sections (venue_id, name, kind)
+                                values (:venueId, :name, 'SEATED') returning id
+                                """)
+                        .bind("venueId", venueId)
+                        .bind("name", names.get(s))
+                        .mapTo(Long.class)
+                        .one();
+
+                int rowCount = 8 + rng.nextInt(11);
+                int seatsPerRow = 12 + rng.nextInt(17);
+                PreparedBatch rowBatch = handle.prepareBatch(
+                        "insert into venue_rows (venue_section_id, label) values (:sectionId, :label)");
+                for (int r = 0; r < rowCount; r++) {
+                    rowBatch.bind("sectionId", sectionId).bind("label", rowLabel(r)).add();
+                }
+                List<Long> rowIds = rowBatch.executePreparedBatch("id").mapTo(Long.class).list();
+
+                PreparedBatch seatBatch = handle.prepareBatch(
+                        "insert into venue_seats (venue_row_id, seat_number) values (:rowId, :n)");
+                for (long rowId : rowIds) {
+                    for (int n = 1; n <= seatsPerRow; n++) {
+                        seatBatch.bind("rowId", rowId).bind("n", n).add();
+                    }
+                }
+                List<Long> seatIds = seatBatch.executePreparedBatch("id").mapTo(Long.class).list();
+                sections.add(new TemplateSection(sectionId, false, seatIds));
+            }
+            templates.add(new VenueTemplate(venueId, VENUES[v], sections));
+        }
+        return templates;
+    }
 
     private static List<Long> insertOrganizers(Handle handle) {
         PreparedBatch batch = handle.prepareBatch("insert into organizers (name) values (:name)");
@@ -189,37 +265,38 @@ public final class SeedMain {
         return batch.executePreparedBatch("id").mapTo(Long.class).list();
     }
 
+    // ---- events: instantiate per-event state from the venue template -------------
+
     private static EventStats insertEvent(Handle handle, Random rng, int index,
-                                          List<Long> organizerIds, List<Long> customerIds) {
-        // round-robin ownership so every organizer has a comparable catalog
+                                          List<Long> organizerIds, List<Long> customerIds,
+                                          List<VenueTemplate> venues) {
         long organizerId = organizerIds.get(index % organizerIds.size());
+        VenueTemplate venue = venues.get(rng.nextInt(venues.size()));
         String name = ACTS[index % ACTS.length] + " — " + pick(rng, EVENT_SUFFIXES);
-        String venue = pick(rng, VENUES);
 
         String status = statusFor(index);
         OffsetDateTime startsAt = switch (status) {
-            // COMPLETED shows are in the past; everything else is upcoming
             case "COMPLETED" -> at(DATE_ANCHOR.minusDays(30 + rng.nextInt(90)), rng);
             default -> at(DATE_ANCHOR.plusDays(rng.nextInt(150)), rng);
         };
 
         long eventId = handle.createQuery("""
-                        insert into events (organizer_id, name, venue_name, starts_at, status)
-                        values (:organizerId, :name, :venueName, :startsAt, :status)
+                        insert into events (organizer_id, venue_id, name, starts_at, status)
+                        values (:organizerId, :venueId, :name, :startsAt, :status)
                         returning id
                         """)
                 .bind("organizerId", organizerId)
+                .bind("venueId", venue.venueId())
                 .bind("name", name)
-                .bind("venueName", venue)
                 .bind("startsAt", startsAt)
                 .bind("status", status)
                 .mapTo(Long.class)
                 .one();
 
-        // --- pricing tiers: 3-4, prices descending from a per-event top price ---
+        // pricing tiers: 3-4, prices descending from a per-event top price
         int tierCount = 3 + rng.nextInt(2);
         int[] tierPrices = new int[tierCount];
-        int price = (120 + rng.nextInt(150)) * 100; // top tier: $120-$270 in cents
+        int price = (120 + rng.nextInt(150)) * 100;
         for (int t = 0; t < tierCount; t++) {
             tierPrices[t] = price;
             price = (int) (price * (0.60 + rng.nextDouble() * 0.20)) / 100 * 100;
@@ -232,121 +309,106 @@ public final class SeedMain {
         List<Long> tierIds = tierBatch.executePreparedBatch("id").mapTo(Long.class).list();
 
         double soldFraction = soldFractionFor(status, rng);
-        int bookingCount = 0;
-
-        // --- standing section: ~40% of events lead with one (e.g. "Golden Circle"),
-        //     priced at ITS OWN tier (sections.pricing_tier_id — not implied by the
-        //     top tier: a Golden Circle is premium, a General Standing is not) ---
+        int totalSeats = 0;
+        int totalSold = 0;
         int standingCapacity = 0;
         int standingSold = 0;
-        if (rng.nextDouble() < 0.4) {
-            standingCapacity = 300 + rng.nextInt(1201);
-            int standingTier = rng.nextInt(tierCount);
-            long standingSectionId = handle.createQuery("""
-                            insert into sections (event_id, name, kind, standing_capacity, pricing_tier_id)
-                            values (:eventId, :name, 'STANDING', :capacity, :tierId)
-                            returning id
+        int bookingCount = 0;
+        int seatedIndex = 0;
+        int seatedTotal = (int) venue.sections().stream().filter(s -> !s.standing()).count();
+
+        for (TemplateSection section : venue.sections()) {
+            if (section.standing()) {
+                // per-event decision: most shows open the standing area, some keep it closed
+                if (rng.nextDouble() < 0.8) {
+                    int capacity = 300 + rng.nextInt(1201);
+                    int standingTier = rng.nextInt(tierCount);
+                    long sectionId = handle.createQuery("""
+                                    insert into sections (event_id, venue_section_id, standing_capacity, pricing_tier_id)
+                                    values (:eventId, :venueSectionId, :capacity, :tierId)
+                                    returning id
+                                    """)
+                            .bind("eventId", eventId)
+                            .bind("venueSectionId", section.venueSectionId())
+                            .bind("capacity", capacity)
+                            .bind("tierId", tierIds.get(standingTier))
+                            .mapTo(Long.class)
+                            .one();
+                    int sold = (int) (capacity * soldFraction);
+                    bookingCount += insertStandingBookings(handle, rng, eventId, customerIds,
+                            startsAt, sectionId, sold, tierPrices[standingTier]);
+                    standingCapacity += capacity;
+                    standingSold += sold;
+                }
+                continue;
+            }
+
+            // seated: one instance section row + one sellable seat per template seat
+            handle.createUpdate("""
+                            insert into sections (event_id, venue_section_id)
+                            values (:eventId, :venueSectionId)
                             """)
                     .bind("eventId", eventId)
-                    .bind("name", pick(rng, STANDING_NAMES))
-                    .bind("capacity", standingCapacity)
-                    .bind("tierId", tierIds.get(standingTier))
-                    .mapTo(Long.class)
-                    .one();
-            standingSold = (int) (standingCapacity * soldFraction);
-            bookingCount += insertStandingBookings(handle, rng, eventId, customerIds, startsAt,
-                    standingSectionId, standingSold, tierPrices[standingTier]);
-        }
+                    .bind("venueSectionId", section.venueSectionId())
+                    .execute();
 
-        // --- seated geometry: 3-6 sections, 8-18 rows each, 12-28 seats per row ---
-        int sectionCount = 3 + rng.nextInt(4);
-        List<String> sectionNames = new ArrayList<>(List.of(SECTION_NAMES));
-        Collections.shuffle(sectionNames, rng);
+            // front seated sections get the expensive tiers
+            int tierIndex = Math.min(seatedIndex * tierCount / Math.max(1, seatedTotal), tierCount - 1);
+            seatedIndex++;
 
-        List<SeatSpec> seatSpecs = new ArrayList<>();
-        for (int s = 0; s < sectionCount; s++) {
-            long sectionId = handle.createQuery(
-                            "insert into sections (event_id, name) values (:eventId, :name) returning id")
-                    .bind("eventId", eventId)
-                    .bind("name", sectionNames.get(s))
-                    .mapTo(Long.class)
-                    .one();
-
-            // front sections get the expensive tiers, back sections the cheap ones
-            int tierIndex = Math.min(s * tierCount / sectionCount, tierCount - 1);
-
-            int rowCount = 8 + rng.nextInt(11);
-            int seatsPerRow = 12 + rng.nextInt(17);
-            PreparedBatch rowBatch = handle.prepareBatch(
-                    "insert into seat_rows (section_id, label) values (:sectionId, :label)");
-            for (int r = 0; r < rowCount; r++) {
-                rowBatch.bind("sectionId", sectionId).bind("label", rowLabel(r)).add();
+            List<Long> venueSeatIds = section.venueSeatIds();
+            int soldCount = (int) (venueSeatIds.size() * soldFraction);
+            List<Integer> order = new ArrayList<>(venueSeatIds.size());
+            for (int n = 0; n < venueSeatIds.size(); n++) {
+                order.add(n);
             }
-            List<Long> rowIds = rowBatch.executePreparedBatch("id").mapTo(Long.class).list();
-
-            for (long rowId : rowIds) {
-                for (int n = 1; n <= seatsPerRow; n++) {
-                    seatSpecs.add(new SeatSpec(rowId, n, tierIndex));
-                }
+            Collections.shuffle(order, rng);
+            boolean[] sold = new boolean[venueSeatIds.size()];
+            for (int n = 0; n < soldCount; n++) {
+                sold[order.get(n)] = true;
             }
-        }
 
-        // --- decide sold seats up front, insert seats with final status ---
-        int soldCount = (int) (seatSpecs.size() * soldFraction);
-        List<Integer> order = new ArrayList<>(seatSpecs.size());
-        for (int n = 0; n < seatSpecs.size(); n++) {
-            order.add(n);
-        }
-        Collections.shuffle(order, rng);
-        boolean[] sold = new boolean[seatSpecs.size()];
-        for (int n = 0; n < soldCount; n++) {
-            sold[order.get(n)] = true;
-        }
-
-        PreparedBatch seatBatch = handle.prepareBatch("""
-                insert into seats (row_id, event_id, pricing_tier_id, seat_number, status)
-                values (:rowId, :eventId, :tierId, :seatNumber, :status)
-                """);
-        for (int n = 0; n < seatSpecs.size(); n++) {
-            SeatSpec spec = seatSpecs.get(n);
-            seatBatch.bind("rowId", spec.rowId())
-                    .bind("eventId", eventId)
-                    .bind("tierId", tierIds.get(spec.tierIndex()))
-                    .bind("seatNumber", spec.seatNumber())
-                    .bind("status", sold[n] ? "SOLD" : "AVAILABLE")
-                    .add();
-        }
-        List<Long> seatIds = seatBatch.executePreparedBatch("id").mapTo(Long.class).list();
-
-        // --- bookings covering the sold seats, in groups of 1-6 ---
-        List<Integer> soldIndexes = order.subList(0, soldCount);
-        int cursor = 0;
-        while (cursor < soldIndexes.size()) {
-            int groupSize = Math.min(1 + rng.nextInt(6), soldIndexes.size() - cursor);
-            List<Integer> group = soldIndexes.subList(cursor, cursor + groupSize);
-            cursor += groupSize;
-
-            long total = 0;
-            for (int seatIndex : group) {
-                total += tierPrices[seatSpecs.get(seatIndex).tierIndex()];
-            }
-            // bookings happened sometime in the weeks before the show
-            OffsetDateTime createdAt = startsAt.minusDays(1 + rng.nextInt(45)).minusMinutes(rng.nextInt(1440));
-            long bookingId = insertConfirmedBooking(handle, rng, eventId, customerIds, total, createdAt);
-
-            PreparedBatch bookingSeatBatch = handle.prepareBatch(
-                    "insert into booking_seats (booking_id, seat_id, price_minor_units) values (:bookingId, :seatId, :price)");
-            for (int seatIndex : group) {
-                bookingSeatBatch.bind("bookingId", bookingId)
-                        .bind("seatId", seatIds.get(seatIndex))
-                        .bind("price", tierPrices[seatSpecs.get(seatIndex).tierIndex()])
+            PreparedBatch seatBatch = handle.prepareBatch("""
+                    insert into seats (event_id, venue_seat_id, pricing_tier_id, status)
+                    values (:eventId, :venueSeatId, :tierId, :status)
+                    """);
+            for (int n = 0; n < venueSeatIds.size(); n++) {
+                seatBatch.bind("eventId", eventId)
+                        .bind("venueSeatId", venueSeatIds.get(n))
+                        .bind("tierId", tierIds.get(tierIndex))
+                        .bind("status", sold[n] ? "SOLD" : "AVAILABLE")
                         .add();
             }
-            bookingSeatBatch.execute();
-            bookingCount++;
+            List<Long> seatIds = seatBatch.executePreparedBatch("id").mapTo(Long.class).list();
+
+            // bookings covering the sold seats, in groups of 1-6
+            List<Integer> soldIndexes = order.subList(0, soldCount);
+            int cursor = 0;
+            while (cursor < soldIndexes.size()) {
+                int groupSize = Math.min(1 + rng.nextInt(6), soldIndexes.size() - cursor);
+                List<Integer> group = soldIndexes.subList(cursor, cursor + groupSize);
+                cursor += groupSize;
+
+                long total = (long) group.size() * tierPrices[tierIndex];
+                OffsetDateTime createdAt = startsAt.minusDays(1 + rng.nextInt(45)).minusMinutes(rng.nextInt(1440));
+                long bookingId = insertConfirmedBooking(handle, rng, eventId, customerIds, total, createdAt);
+
+                PreparedBatch bookingSeatBatch = handle.prepareBatch(
+                        "insert into booking_seats (booking_id, seat_id, price_minor_units) values (:bookingId, :seatId, :price)");
+                for (int seatIndex : group) {
+                    bookingSeatBatch.bind("bookingId", bookingId)
+                            .bind("seatId", seatIds.get(seatIndex))
+                            .bind("price", tierPrices[tierIndex])
+                            .add();
+                }
+                bookingSeatBatch.execute();
+                bookingCount++;
+            }
+            totalSeats += venueSeatIds.size();
+            totalSold += soldCount;
         }
 
-        return new EventStats(seatSpecs.size(), soldCount, standingCapacity, standingSold, bookingCount);
+        return new EventStats(totalSeats, totalSold, standingCapacity, standingSold, bookingCount);
     }
 
     /** Every seeded booking is CONFIRMED with a matching SUCCEEDED payment row. */
@@ -409,11 +471,11 @@ public final class SeedMain {
 
     private static double soldFractionFor(String status, Random rng) {
         return switch (status) {
-            case "COMPLETED" -> 0.70 + rng.nextDouble() * 0.25; // past shows sold well
-            case "CANCELLED" -> 0.05 + rng.nextDouble() * 0.20; // some sales before cancellation
+            case "COMPLETED" -> 0.70 + rng.nextDouble() * 0.25;
+            case "CANCELLED" -> 0.05 + rng.nextDouble() * 0.20;
             default -> rng.nextDouble() < 0.30
-                    ? 0.0                                        // just went on sale
-                    : 0.05 + rng.nextDouble() * 0.60;            // selling for a while
+                    ? 0.0
+                    : 0.05 + rng.nextDouble() * 0.60;
         };
     }
 

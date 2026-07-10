@@ -34,11 +34,15 @@ public final class EventRepository {
             rs.getString("name"),
             rs.getInt("price_minor_units"));
 
-    private static final String EVENT_COLUMNS = "id, organizer_id, name, venue_name, starts_at, status";
+    // the venue name lives on the venue entity; every event read joins it in
+    private static final String EVENT_SELECT = """
+            select e.id, e.organizer_id, e.name, v.name as venue_name, e.starts_at, e.status
+            from events e
+            join venues v on v.id = e.venue_id
+            """;
 
     public List<Event> list(Handle handle, int limit, int offset) {
-        return handle.createQuery(
-                        "select " + EVENT_COLUMNS + " from events order by starts_at, id limit :limit offset :offset")
+        return handle.createQuery(EVENT_SELECT + " order by e.starts_at, e.id limit :limit offset :offset")
                 .bind("limit", limit)
                 .bind("offset", offset)
                 .map(EVENT_MAPPER)
@@ -46,7 +50,7 @@ public final class EventRepository {
     }
 
     public Optional<Event> findById(Handle handle, long id) {
-        return handle.createQuery("select " + EVENT_COLUMNS + " from events where id = :id")
+        return handle.createQuery(EVENT_SELECT + " where e.id = :id")
                 .bind("id", id)
                 .map(EVENT_MAPPER)
                 .findOne();
@@ -54,7 +58,7 @@ public final class EventRepository {
 
     public List<Event> listByOrganizer(Handle handle, long organizerId) {
         return handle.createQuery(
-                        "select " + EVENT_COLUMNS + " from events where organizer_id = :organizerId order by starts_at, id")
+                        EVENT_SELECT + " where e.organizer_id = :organizerId order by e.starts_at, e.id")
                 .bind("organizerId", organizerId)
                 .map(EVENT_MAPPER)
                 .list();
@@ -62,14 +66,16 @@ public final class EventRepository {
 
     public List<EventDetail.SectionSummary> sectionSummaries(Handle handle, long eventId) {
         return handle.createQuery("""
-                        select sec.id, sec.name, sec.kind, sec.standing_capacity,
-                               count(distinct r.id) as row_count,
+                        select sec.id, vsec.name, vsec.kind, sec.standing_capacity,
+                               count(distinct vr.id) as row_count,
                                count(s.id) as seat_count
                         from sections sec
-                        left join seat_rows r on r.section_id = sec.id
-                        left join seats s on s.row_id = r.id
+                        join venue_sections vsec on vsec.id = sec.venue_section_id
+                        left join venue_rows vr on vr.venue_section_id = vsec.id
+                        left join venue_seats vseat on vseat.venue_row_id = vr.id
+                        left join seats s on s.venue_seat_id = vseat.id and s.event_id = sec.event_id
                         where sec.event_id = :eventId
-                        group by sec.id, sec.name, sec.kind, sec.standing_capacity
+                        group by sec.id, vsec.name, vsec.kind, sec.standing_capacity
                         order by sec.id
                         """)
                 .bind("eventId", eventId)

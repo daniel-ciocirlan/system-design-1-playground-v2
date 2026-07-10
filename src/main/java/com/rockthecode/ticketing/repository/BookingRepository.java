@@ -76,12 +76,13 @@ public final class BookingRepository {
 
     public List<CustomerBooking> listForCustomer(Handle handle, long customerId) {
         return handle.createQuery("""
-                        select b.id, b.event_id, e.name as event_name, e.venue_name, e.starts_at,
+                        select b.id, b.event_id, e.name as event_name, v.name as venue_name, e.starts_at,
                                b.status, b.total_minor_units, b.created_at,
                                (select count(*) from booking_seats bs where bs.booking_id = b.id) as seat_count,
                                (select count(*) from standing_tickets st where st.booking_id = b.id) as standing_count
                         from bookings b
                         join events e on e.id = b.event_id
+                        join venues v on v.id = e.venue_id
                         where b.customer_id = :customerId
                         order by b.created_at desc, b.id desc
                         limit 100

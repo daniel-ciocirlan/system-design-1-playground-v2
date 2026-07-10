@@ -1,6 +1,7 @@
 package com.rockthecode.ticketing;
 
 import com.rockthecode.ticketing.auth.Passwords;
+import org.jdbi.v3.core.Handle;
 import org.jdbi.v3.core.Jdbi;
 
 import java.util.List;
@@ -12,13 +13,17 @@ public final class Fixtures {
     // why: PBKDF2 is ~50ms per hash — compute once, reuse for every fixture customer
     private static final String PASSWORD_HASH = Passwords.hash(PASSWORD);
 
-    public record SeededEvent(long organizerId, long eventId, long tierId, List<Long> seatIds, int tierPrice) {}
+    public record SeededEvent(long organizerId, long venueId, long eventId, long tierId,
+                              List<Long> venueSeatIds, List<Long> seatIds, int tierPrice) {}
 
     private Fixtures() {}
 
     public static void truncateAll(Jdbi jdbi) {
-        jdbi.useHandle(h -> h.execute(
-                "truncate payments, standing_tickets, booking_seats, bookings, customers, seats, seat_rows, sections, pricing_tiers, events, organizers restart identity cascade"));
+        jdbi.useHandle(h -> h.execute("""
+                truncate payments, standing_tickets, booking_seats, bookings, customers,
+                         seats, sections, venue_seats, venue_rows, venue_sections, venues,
+                         pricing_tiers, events, organizers
+                restart identity cascade"""));
     }
 
     public static long customer(Jdbi jdbi, String email) {
@@ -30,48 +35,104 @@ public final class Fixtures {
                 .one());
     }
 
-    /** One organizer, one ON_SALE event, one tier, one section, one row, {@code seatCount} AVAILABLE seats. */
+    /**
+     * One organizer, one venue with a one-row 'Floor' template of {@code seatCount}
+     * seats, and one ON_SALE event instantiated from it (one tier, all AVAILABLE).
+     */
     public static SeededEvent smallEvent(Jdbi jdbi, int seatCount, int tierPriceMinorUnits) {
         return jdbi.inTransaction(h -> {
             long organizerId = h.createQuery("insert into organizers (name) values ('Test Org') returning id")
                     .mapTo(Long.class).one();
+            long venueId = h.createQuery(
+                            "insert into venues (name, city) values ('Test Hall ' || (select count(*) from venues), 'Testville') returning id")
+                    .mapTo(Long.class).one();
+            long venueSectionId = h.createQuery(
+                            "insert into venue_sections (venue_id, name, kind) values (:v, 'Floor', 'SEATED') returning id")
+                    .bind("v", venueId).mapTo(Long.class).one();
+            long venueRowId = h.createQuery(
+                            "insert into venue_rows (venue_section_id, label) values (:s, 'A') returning id")
+                    .bind("s", venueSectionId).mapTo(Long.class).one();
+            var venueSeatBatch = h.prepareBatch(
+                    "insert into venue_seats (venue_row_id, seat_number) values (:r, :n)");
+            for (int n = 1; n <= seatCount; n++) {
+                venueSeatBatch.bind("r", venueRowId).bind("n", n).add();
+            }
+            List<Long> venueSeatIds = venueSeatBatch.executePreparedBatch("id").mapTo(Long.class).list();
+
             long eventId = h.createQuery("""
-                            insert into events (organizer_id, name, venue_name, starts_at, status)
-                            values (:org, 'Test Event', 'Test Hall', now() + interval '30 days', 'ON_SALE')
+                            insert into events (organizer_id, venue_id, name, starts_at, status)
+                            values (:org, :venue, 'Test Event', now() + interval '30 days', 'ON_SALE')
                             returning id
                             """)
                     .bind("org", organizerId)
+                    .bind("venue", venueId)
                     .mapTo(Long.class).one();
             long tierId = h.createQuery(
                             "insert into pricing_tiers (event_id, name, price_minor_units) values (:e, 'Standard', :p) returning id")
                     .bind("e", eventId).bind("p", tierPriceMinorUnits)
                     .mapTo(Long.class).one();
-            long sectionId = h.createQuery("insert into sections (event_id, name) values (:e, 'Floor') returning id")
-                    .bind("e", eventId).mapTo(Long.class).one();
-            long rowId = h.createQuery("insert into seat_rows (section_id, label) values (:s, 'A') returning id")
-                    .bind("s", sectionId).mapTo(Long.class).one();
 
-            var batch = h.prepareBatch(
-                    "insert into seats (row_id, event_id, pricing_tier_id, seat_number) values (:r, :e, :t, :n)");
-            for (int n = 1; n <= seatCount; n++) {
-                batch.bind("r", rowId).bind("e", eventId).bind("t", tierId).bind("n", n).add();
-            }
-            List<Long> seatIds = batch.executePreparedBatch("id").mapTo(Long.class).list();
-            return new SeededEvent(organizerId, eventId, tierId, seatIds, tierPriceMinorUnits);
+            List<Long> seatIds = instantiate(h, eventId, venueSectionId, venueSeatIds, tierId);
+            return new SeededEvent(organizerId, venueId, eventId, tierId, venueSeatIds, seatIds, tierPriceMinorUnits);
         });
     }
 
-    /** A STANDING section ("Golden Circle") on an existing event, priced at the given tier. */
+    /** A second event at the SAME venue, instantiated from the same template. */
+    public static SeededEvent secondEventAtVenue(Jdbi jdbi, SeededEvent first) {
+        return jdbi.inTransaction(h -> {
+            long venueSectionId = h.createQuery(
+                            "select id from venue_sections where venue_id = :v and kind = 'SEATED' order by id limit 1")
+                    .bind("v", first.venueId()).mapTo(Long.class).one();
+            long eventId = h.createQuery("""
+                            insert into events (organizer_id, venue_id, name, starts_at, status)
+                            values (:org, :venue, 'Second Test Event', now() + interval '60 days', 'ON_SALE')
+                            returning id
+                            """)
+                    .bind("org", first.organizerId())
+                    .bind("venue", first.venueId())
+                    .mapTo(Long.class).one();
+            long tierId = h.createQuery(
+                            "insert into pricing_tiers (event_id, name, price_minor_units) values (:e, 'Standard', :p) returning id")
+                    .bind("e", eventId).bind("p", first.tierPrice())
+                    .mapTo(Long.class).one();
+
+            List<Long> seatIds = instantiate(h, eventId, venueSectionId, first.venueSeatIds(), tierId);
+            return new SeededEvent(first.organizerId(), first.venueId(), eventId, tierId,
+                    first.venueSeatIds(), seatIds, first.tierPrice());
+        });
+    }
+
+    private static List<Long> instantiate(Handle h, long eventId, long venueSectionId,
+                                          List<Long> venueSeatIds, long tierId) {
+        h.createUpdate("insert into sections (event_id, venue_section_id) values (:e, :vs)")
+                .bind("e", eventId).bind("vs", venueSectionId).execute();
+        var batch = h.prepareBatch(
+                "insert into seats (event_id, venue_seat_id, pricing_tier_id) values (:e, :vseat, :t)");
+        for (long venueSeatId : venueSeatIds) {
+            batch.bind("e", eventId).bind("vseat", venueSeatId).bind("t", tierId).add();
+        }
+        return batch.executePreparedBatch("id").mapTo(Long.class).list();
+    }
+
+    /** A STANDING area ("Golden Circle") added to the event's venue + configured for this event. */
     public static long standingSection(Jdbi jdbi, long eventId, long tierId, int capacity) {
-        return jdbi.withHandle(h -> h.createQuery("""
-                        insert into sections (event_id, name, kind, standing_capacity, pricing_tier_id)
-                        values (:e, 'Golden Circle', 'STANDING', :capacity, :t)
-                        returning id
-                        """)
-                .bind("e", eventId)
-                .bind("capacity", capacity)
-                .bind("t", tierId)
-                .mapTo(Long.class)
-                .one());
+        return jdbi.inTransaction(h -> {
+            long venueId = h.createQuery("select venue_id from events where id = :e")
+                    .bind("e", eventId).mapTo(Long.class).one();
+            long venueSectionId = h.createQuery(
+                            "insert into venue_sections (venue_id, name, kind) values (:v, 'Golden Circle', 'STANDING') returning id")
+                    .bind("v", venueId).mapTo(Long.class).one();
+            return h.createQuery("""
+                            insert into sections (event_id, venue_section_id, standing_capacity, pricing_tier_id)
+                            values (:e, :vs, :capacity, :t)
+                            returning id
+                            """)
+                    .bind("e", eventId)
+                    .bind("vs", venueSectionId)
+                    .bind("capacity", capacity)
+                    .bind("t", tierId)
+                    .mapTo(Long.class)
+                    .one();
+        });
     }
 }
