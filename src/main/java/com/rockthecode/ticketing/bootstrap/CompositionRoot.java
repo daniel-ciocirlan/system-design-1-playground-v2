@@ -79,7 +79,8 @@ public final class CompositionRoot implements AutoCloseable {
         EventService eventService =
                 new EventService(jdbi, eventRepository, seatRepository, sectionRepository, organizerRepository);
         BookingService bookingService = new BookingService(jdbi, eventRepository, seatRepository,
-                sectionRepository, bookingRepository, paymentRepository, paymentGateway);
+                sectionRepository, bookingRepository, paymentRepository, paymentGateway,
+                org.jdbi.v3.core.transaction.TransactionIsolationLevel.valueOf(config.bookingIsolationLevel()));
 
         // --- http handlers ---
         AuthController authController =

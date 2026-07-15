@@ -13,11 +13,11 @@ exists, because the recording shows the failure first.
 
 | Item | State |
 |---|---|
-| Last completed milestone | **M1 (S1)** — venues + seat-map templates (V2 migration), all repos reworked, seed instantiates from 12 venue templates, labs/s1 (3 shapes + pgbench contention), golden contract test, 12 ITs green. Full change inventory + recording plan in `stations/s1.md` |
-| Next milestone | **M2 (S2)** — not started |
-| Git | `s0` tagged by user; M1 work uncommitted on `master` — commit + tag `s1` before M2 |
-| Compose stack | postgres + payment-sim + app; running on the V2 catalog (54,810 seats from 13,980 physical, 12 venues) |
-| Baseline numbers | S1 2m run in `stations/s1.md` §9 (availability p95 14.4ms, event_detail p95 8.4ms — honest join-tax regression documented, booking p95 117.7ms, 0 failures). S0 numbers preserved in `stations/s0.md` for the S12 ritual |
+| Last completed milestone | **M2 (S2)** — isolation knob (`db.booking-isolation-level`, claim txn only), 40001/40P01/23505→409 translation, V3 (dedupe + unique `uq_booking_seats_seat`), section `FOR UPDATE` locks, `k6/race.js` + `labs/s2` (burst.sh, anomalies.sql, shrink), `LastSeatRaceIT` (2 barrier pin-tests), 14 ITs green. Registry items #1/#2 struck. Full evidence + recording plan in `stations/s2.md` |
+| Next milestone | **M3 (S3)** — not started |
+| Git | `s0`/`s1` handled by user; M2 work uncommitted on `master` — commit + tag `s2` before M3. NOTE: s2.md documents TWO logical commits (A = knob+mapping, B = fixes) — consider committing that way for the student diff |
+| Compose stack | postgres + payment-sim + app; V3 catalog, isolation READ_COMMITTED (knob kept in config — documented exception to the flag-prune rule) |
+| Baseline numbers | S2 2m run: booking p95 119.5ms, availability 14.3ms, 0 failures — fixes cost nothing at steady load (s2.md §8). S0/S1 numbers preserved in their files |
 
 **The project in one paragraph.** Event-ticketing backend for a system-design course:
 Java 21, Javalin 6, JDBI 3 + HikariCP, Flyway, PostgreSQL 16, Gradle (Kotlin DSL),

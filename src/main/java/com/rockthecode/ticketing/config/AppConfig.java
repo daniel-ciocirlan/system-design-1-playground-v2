@@ -24,10 +24,13 @@ public record AppConfig(
         int httpPort,
         String logLevel,
         String paymentBaseUrl,
-        long paymentTimeoutMs
+        long paymentTimeoutMs,
+        String bookingIsolationLevel
 ) {
 
     private static final Set<String> LOG_LEVELS = Set.of("TRACE", "DEBUG", "INFO", "WARN", "ERROR");
+    private static final Set<String> ISOLATION_LEVELS =
+            Set.of("READ_COMMITTED", "REPEATABLE_READ", "SERIALIZABLE");
 
     /** Reads and validates the config file. Any problem is fatal. */
     public static AppConfig load(Path path) {
@@ -81,12 +84,20 @@ public record AppConfig(
         }
         long paymentTimeoutMs = longProp(properties, "payment.timeout-ms", 2_000, 100, 30_000, errors);
 
+        // isolation level for the booking CLAIM transaction (the contended one)
+        String bookingIsolationLevel = properties
+                .getProperty("db.booking-isolation-level", "READ_COMMITTED").trim().toUpperCase();
+        if (!ISOLATION_LEVELS.contains(bookingIsolationLevel)) {
+            errors.add("db.booking-isolation-level must be one of " + ISOLATION_LEVELS
+                    + ", got '" + bookingIsolationLevel + "'");
+        }
+
         if (!errors.isEmpty()) {
             throw new InvalidConfigException(errors);
         }
         return new AppConfig(dbUrl, dbUser, dbPassword, dbPoolSize,
                 connectionTimeoutMs, validationTimeoutMs, httpPort, logLevel,
-                paymentBaseUrl, paymentTimeoutMs);
+                paymentBaseUrl, paymentTimeoutMs, bookingIsolationLevel);
     }
 
     private static String required(Properties properties, String key, List<String> errors) {
@@ -128,6 +139,7 @@ public record AppConfig(
                 + ", dbConnectionTimeoutMs=" + dbConnectionTimeoutMs
                 + ", dbValidationTimeoutMs=" + dbValidationTimeoutMs
                 + ", httpPort=" + httpPort + ", logLevel=" + logLevel
-                + ", paymentBaseUrl=" + paymentBaseUrl + ", paymentTimeoutMs=" + paymentTimeoutMs;
+                + ", paymentBaseUrl=" + paymentBaseUrl + ", paymentTimeoutMs=" + paymentTimeoutMs
+                + ", bookingIsolationLevel=" + bookingIsolationLevel;
     }
 }

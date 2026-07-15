@@ -93,6 +93,7 @@ path. Validation is fail-fast and reports **all** problems at once.
 | `log.level` | no | `INFO` | applied to the root logger at boot |
 | `payment.base-url` | no | `http://localhost:9090` | the payment gateway (payment-sim) |
 | `payment.timeout-ms` | no | `2000` | charge call timeout; on timeout the booking stays PENDING |
+| `db.booking-isolation-level` | no | `READ_COMMITTED` | isolation for the booking claim transaction (`REPEATABLE_READ`/`SERIALIZABLE` supported) |
 
 payment-sim has its own knobs (env): `PAYMENT_LATENCY_MS` (default 100 — pinned and
 deterministic, a lab control) and `PAYMENT_DECLINE_RATE` (default 0.0).

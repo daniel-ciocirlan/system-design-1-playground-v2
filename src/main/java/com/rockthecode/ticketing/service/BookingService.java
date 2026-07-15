@@ -18,9 +18,11 @@ import com.rockthecode.ticketing.repository.SeatRepository;
 import com.rockthecode.ticketing.repository.SectionRepository;
 import org.jdbi.v3.core.Handle;
 import org.jdbi.v3.core.Jdbi;
+import org.jdbi.v3.core.transaction.TransactionIsolationLevel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.sql.SQLException;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -47,10 +49,12 @@ public final class BookingService {
     private final BookingRepository bookings;
     private final PaymentRepository payments;
     private final PaymentGateway gateway;
+    private final TransactionIsolationLevel claimIsolation;
 
     public BookingService(Jdbi jdbi, EventRepository events, SeatRepository seats,
                           SectionRepository sections, BookingRepository bookings,
-                          PaymentRepository payments, PaymentGateway gateway) {
+                          PaymentRepository payments, PaymentGateway gateway,
+                          TransactionIsolationLevel claimIsolation) {
         this.jdbi = jdbi;
         this.events = events;
         this.seats = seats;
@@ -58,6 +62,7 @@ public final class BookingService {
         this.bookings = bookings;
         this.payments = payments;
         this.gateway = gateway;
+        this.claimIsolation = claimIsolation;
     }
 
     /** What txn 1 claimed — everything the settle step needs. */
@@ -67,8 +72,13 @@ public final class BookingService {
     public BookingConfirmation book(long customerId, long eventId,
                                     List<Long> seatIds, List<StandingOrder> standing) {
         // ----- txn 1: claim inventory, booking born PENDING ---------------------
-        Claim claim = jdbi.inTransaction(handle ->
-                claimInventory(handle, customerId, eventId, seatIds, standing));
+        Claim claim;
+        try {
+            claim = jdbi.inTransaction(claimIsolation, handle ->
+                    claimInventory(handle, customerId, eventId, seatIds, standing));
+        } catch (RuntimeException e) {
+            throw translateClaimFailure(e);
+        }
 
         // why: txn 1 is committed before the charge so no pooled DB connection is
         // held while waiting on an external service.
@@ -111,6 +121,35 @@ public final class BookingService {
 
     public List<CustomerBooking> bookingsForCustomer(long customerId) {
         return jdbi.withHandle(handle -> bookings.listForCustomer(handle, customerId));
+    }
+
+    /**
+     * The database can reject a claim for reasons that are not bugs but concurrency
+     * outcomes; each becomes a clean 409 the client can retry:
+     *   40001  serialization_failure (REPEATABLE_READ/SERIALIZABLE detected a conflict)
+     *   40P01  deadlock_detected (two multi-ticket claims locked in opposite order)
+     *   23505  unique_violation (another transaction sold one of these seats first)
+     */
+    private RuntimeException translateClaimFailure(RuntimeException e) {
+        String sqlState = sqlStateOf(e);
+        if ("40001".equals(sqlState) || "40P01".equals(sqlState)) {
+            return new ConflictException("BOOKING_CONFLICT",
+                    "another booking raced yours; nothing was charged — retry");
+        }
+        if ("23505".equals(sqlState)) {
+            return new ConflictException("SEAT_ALREADY_SOLD",
+                    "another booking took one of these seats first; nothing was charged");
+        }
+        return e;
+    }
+
+    private static String sqlStateOf(Throwable e) {
+        for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+            if (cause instanceof SQLException sql && sql.getSQLState() != null) {
+                return sql.getSQLState();
+            }
+        }
+        return null;
     }
 
     private Claim claimInventory(Handle handle, long customerId, long eventId,
@@ -175,7 +214,9 @@ public final class BookingService {
     private Map<Long, SectionRepository.SectionInfo> validateStandingSections(
             Handle handle, long eventId, List<StandingOrder> standing) {
         List<Long> sectionIds = standing.stream().map(StandingOrder::sectionId).toList();
-        Map<Long, SectionRepository.SectionInfo> found = sections.findByIds(handle, sectionIds).stream()
+        // for update: holds a row lock per section until this claim commits, so the
+        // count-vs-capacity check below cannot race a concurrent claim (write skew)
+        Map<Long, SectionRepository.SectionInfo> found = sections.findByIdsForUpdate(handle, sectionIds).stream()
                 .collect(Collectors.toMap(SectionRepository.SectionInfo::id, Function.identity()));
 
         List<Long> unknown = sectionIds.stream().filter(id -> !found.containsKey(id)).toList();

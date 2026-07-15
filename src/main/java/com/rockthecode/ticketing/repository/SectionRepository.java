@@ -46,6 +46,20 @@ public final class SectionRepository {
                 .list();
     }
 
+    /**
+     * Like findByIds, but takes a row lock on each section (the booking claim path).
+     * why: "sold count <= capacity" is a COUNT-vs-capacity rule — no row constraint
+     * can express it, so concurrent claims for the same section must serialize.
+     * Locking in sec.id order (order by + for update) makes multi-section claims
+     * acquire locks in a consistent order, which prevents deadlocks between them.
+     */
+    public List<SectionInfo> findByIdsForUpdate(Handle handle, List<Long> sectionIds) {
+        return handle.createQuery(SELECT_INFO + " where sec.id in (<sectionIds>) order by sec.id for update of sec")
+                .bindList("sectionIds", sectionIds)
+                .map(SectionRepository::mapInfo)
+                .list();
+    }
+
     /** Standing tickets sold so far in one section. The booking path's availability check. */
     public int countStandingSold(Handle handle, long sectionId) {
         return handle.createQuery("select count(*) from standing_tickets where section_id = :sectionId")
