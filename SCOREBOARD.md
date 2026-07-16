@@ -1,0 +1,54 @@
+# Scoreboard — what this system survives
+
+One system, twelve upgrades. Every station first **breaks** the system, then fixes
+it and adds the attack to [the gauntlet](labs/gauntlet/) — which must stay green
+forever. This page is the running score: replicate every number on your own machine.
+
+```bash
+./labs/gauntlet/gauntlet.sh    # replay every attack this system has ever survived
+```
+
+## The road (and the boss fight)
+
+Everything before S8 is armor-forging. **S8 is the boss:** one event goes on sale at
+10:00 and everyone arrives in the same minute. The system cannot survive it yet —
+each station removes one of the reasons why.
+
+```mermaid
+flowchart LR
+    S0["S0<br/>Baseline"] --> S1["S1<br/>Data shape"] --> S2["S2<br/>The last seat"] --> S3["S3<br/>Contracts"] --> S4["S4<br/>Retries & money"]
+    S4 --> S5["S5<br/>Deferred work"] --> S6["S6<br/>Observability"] --> S7["S7<br/>Zero-downtime change"] --> S8{{"S8 — THE SPIKE<br/>everyone at 10:00"}}
+    S8 --> S9["S9<br/>Read replicas"] --> S10["S10<br/>Caching"] --> S11["S11<br/>Multi-tenancy"] --> S12["S12<br/>Going global"]
+
+    classDef done fill:#16a34a,stroke:#14532d,color:#f0fdf4
+    classDef todo fill:#e2e8f0,stroke:#94a3b8,color:#334155
+    classDef boss fill:#dc2626,stroke:#7f1d1d,color:#fef2f2
+    class S0,S1,S2,S3 done
+    class S4,S5,S6,S7,S9,S10,S11,S12 todo
+    class S8 boss
+```
+
+## The score so far
+
+| Station | The attack | Before | After |
+|---|---|---|---|
+| **S0** | — (baseline: measured, not broken) | — | 69.7 req/s, 0 failures; booking p95 = 100ms gateway + **16ms us**. The numbers S12 answers to |
+| **S1** | one venue's seat map edited per-event | two events at one venue **contradicted each other** (drifted copies of the same room) | geometry is one venue-owned template; the aggregate-as-lock duel: **13,629 vs 234 tps (58×)** |
+| **S2** | simultaneous crowd vs one seat / 3 standing tickets | **664 double-sold seats, $2,600 charged to phantom owners, 61% of "sales" phantoms** in 30s | **0 anomalies, 0 aborts, 0 added latency** — a unique index and one ordered lock, not SERIALIZABLE |
+| **S3** | rename one response field; paginate while the catalog changes | breakage shipped **silently** (`undefined` in the UI, load test green); offset walk lost/duplicated events **3/3 runs** | breakage caught pre-deploy (**exit 1, exact JSON path**); cursor walk **exact-once** under churn; contract enforced by build-breaking tests |
+| S4 | a timed-out checkout, retried | *two charges for one intent…* | *(next)* |
+
+## Say it in a design review
+
+What each station leaves you able to argue — with the evidence to back it:
+
+- **S0:** "Booking p95 is 116ms, but 100 of that is the gateway — our budget is the
+  other 16, and I can prove which side a regression lands on."
+- **S1:** "The aggregate is the lock boundary. Model the whole map as one document
+  and every sale serializes behind it — we measured 58× on this exact schema."
+- **S2:** "That invariant is count-shaped, so a unique constraint can't enforce it —
+  it needs a serialized decision point. And no, SERIALIZABLE everywhere isn't the
+  answer: same correctness, 2,047 aborts we didn't have to pay."
+- **S3:** "We'll ship it as expand/migrate/contract — build the new road, move the
+  consumers, close the old one. And the contract isn't a wiki page; it fails the
+  build when it drifts."

@@ -212,7 +212,7 @@ class BookingFlowIT {
     @Test
     void unknownEventReturnsStructured404WithInboundCorrelationId() throws Exception {
         String token = loginAs("ada@test.com");
-        HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/events/999999/bookings"))
+        HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/v1/events/999999/bookings"))
                 .header("Content-Type", "application/json")
                 .header("Authorization", "Bearer " + token)
                 .header("X-Correlation-Id", "test-trace-123")
@@ -258,8 +258,9 @@ class BookingFlowIT {
                 """.formatted(seatId);
     }
 
+    // helpers speak the versioned API — the /v1 prefix lives in exactly one place per verb
     private HttpResponse<String> post(String path, String body, String token) throws Exception {
-        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(baseUrl + path))
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(baseUrl + "/v1" + path))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body));
         if (token != null) {
@@ -269,7 +270,7 @@ class BookingFlowIT {
     }
 
     private HttpResponse<String> get(String path, String token) throws Exception {
-        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(baseUrl + path)).GET();
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(baseUrl + "/v1" + path)).GET();
         if (token != null) {
             builder.header("Authorization", "Bearer " + token);
         }

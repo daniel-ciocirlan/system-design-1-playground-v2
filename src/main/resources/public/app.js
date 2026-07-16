@@ -17,7 +17,7 @@ const fmtDate = (iso) => new Date(iso).toLocaleString(undefined,
 async function api(path, options = {}) {
   const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
   if (token) headers['Authorization'] = 'Bearer ' + token;
-  const res = await fetch(path, { ...options, headers });
+  const res = await fetch('/v1' + path, { ...options, headers });
   const body = res.status === 204 ? null : await res.json().catch(() => null);
   if (!res.ok) throw Object.assign(new Error(body?.message || res.statusText), { status: res.status, body });
   return body;
@@ -77,10 +77,17 @@ function logout() {
 async function showEvents() {
   show('view-events');
   $('cart').classList.add('hidden');
-  const page = await api('/events?limit=100');
+  // cursor pagination: follow nextCursor until the API says there is no next page
+  const events = [];
+  let cursor = null;
+  do {
+    const page = await api('/events?limit=100' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''));
+    events.push(...page.items);
+    cursor = page.nextCursor;
+  } while (cursor);
   const grid = $('event-grid');
   grid.innerHTML = '';
-  for (const ev of page.items.filter((e) => e.status === 'ON_SALE')) {
+  for (const ev of events.filter((e) => e.status === 'ON_SALE')) {
     const card = document.createElement('div');
     card.className = 'event-card';
     card.innerHTML = `<h3>${ev.name}</h3>

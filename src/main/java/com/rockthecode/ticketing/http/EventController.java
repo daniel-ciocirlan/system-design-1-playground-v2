@@ -1,7 +1,9 @@
 package com.rockthecode.ticketing.http;
 
+import com.rockthecode.ticketing.domain.Event;
 import com.rockthecode.ticketing.http.dto.EventPage;
 import com.rockthecode.ticketing.service.EventService;
+import com.rockthecode.ticketing.service.ValidationException;
 import io.javalin.http.Context;
 
 /** HTTP in, HTTP out. Parses input, delegates to the service, serializes the result. */
@@ -15,8 +17,27 @@ public final class EventController {
 
     public void list(Context ctx) {
         int limit = Params.queryInt(ctx, "limit", 20, 1, 100);
-        int offset = Params.queryInt(ctx, "offset", 0, 0, Integer.MAX_VALUE);
-        ctx.json(new EventPage(events.listEvents(limit, offset), limit, offset));
+        // offset is gone from the v1 contract; a client sending it gets told what
+        // to use instead, not a silently-ignored parameter.
+        if (ctx.queryParam("offset") != null) {
+            throw new ValidationException("offset",
+                    "offset pagination is not supported; pass the previous page's nextCursor as ?cursor= (see docs/api.md)");
+        }
+        String rawCursor = ctx.queryParam("cursor");
+        EventCursor cursor = (rawCursor == null || rawCursor.isBlank())
+                ? null
+                : EventCursor.decode(rawCursor);
+
+        EventService.EventSlice slice = events.listEvents(limit,
+                cursor == null ? null : cursor.startsAt(),
+                cursor == null ? null : cursor.id());
+
+        String nextCursor = null;
+        if (slice.hasMore()) {
+            Event last = slice.items().getLast();
+            nextCursor = EventCursor.encode(last.startsAt(), last.id());
+        }
+        ctx.json(new EventPage(slice.items(), nextCursor));
     }
 
     public void detail(Context ctx) {

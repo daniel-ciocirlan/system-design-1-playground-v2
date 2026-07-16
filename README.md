@@ -1,4 +1,4 @@
-# Ticketing — S0 baseline
+# Ticketing — course backend
 
 A small, production-shaped event-ticketing backend: organizers put on events at
 venues, a venue's seat map is defined once and reused across shows, customers log in,
@@ -7,8 +7,8 @@ kinds: `SEATED` ("Balcony A" — rows of individually sold seats) and `STANDING`
 ("Golden Circle" — no seats, a capacity sold as standing tickets). Checkout is a
 three-step flow: one service-layer transaction claims the tickets and creates a
 `PENDING` booking, the gateway is charged, and a second transaction settles the
-booking `CONFIRMED` or `FAILED`. This service is the S0 baseline of a system-design
-course — the starting point every later chapter builds on.
+booking `CONFIRMED` or `FAILED`. This service is the evolving artifact of a
+system-design course — it started as the S0 baseline and grows one station at a time.
 
 This is an intentionally **framework-free** baseline: no Spring, no DI container, no
 ORM. Every connection, transaction boundary, and dependency is wired by hand so the
@@ -21,8 +21,8 @@ own container.
 ```bash
 docker compose up --build -d     # postgres + payment-sim + app; app healthy only once /ready passes
 ./gradlew seed                   # deterministic catalog: 50 events, ~62k seats + standing, 200 customers, partial sales
-open http://localhost:8080       # demo storefront (log in: ada@example.com / demo)
-curl localhost:8080/events | jq  # or browse the API directly
+open http://localhost:8080          # demo storefront (log in: ada@example.com / demo)
+curl localhost:8080/v1/events | jq  # or browse the API directly
 ```
 
 The storefront is one static HTML page (vanilla JS, no build step) served by the app —
@@ -44,6 +44,15 @@ The baseline script reports p50/p95/p99 latency per path (`list_events`, `event_
 seat) are counted separately as `booking_conflict` — they are correct behavior, not
 errors. These numbers are the measurement backbone for every later station.
 
+## Scoreboard & gauntlet
+
+[`SCOREBOARD.md`](SCOREBOARD.md) tracks what this system survives, station by
+station, with the before/after numbers. The attacks themselves never retire:
+
+```bash
+./labs/gauntlet/gauntlet.sh   # replay every attack that ever broke this system — must stay green
+```
+
 ## Tests
 
 ```bash
@@ -55,14 +64,13 @@ Covers the booking path end-to-end over HTTP (seats become SOLD, booking rows ex
 
 ## Architecture
 
-```
-HTTP (Javalin)          http/*Controller      parse/validate input, serialize output — no business logic
-   │
-Service                 service/*Service      business rules; OWNS transaction boundaries
-   │
-Repository              repository/*          hand-written SQL against a Handle it is GIVEN
-   │
-PostgreSQL 16           Flyway migrations, HikariCP pool
+```mermaid
+flowchart TD
+    C["clients: storefront · partner integrations · k6"] -->|HTTP| H["http/*Controller<br/>parse, validate, serialize — no business logic"]
+    H --> S["service/*Service<br/>business rules — OWNS transaction boundaries"]
+    S --> R["repository/*<br/>hand-written SQL against a Handle it is GIVEN"]
+    R --> P[("PostgreSQL 16<br/>Flyway migrations, HikariCP pool")]
+    S -->|"charge (synchronous, no txn held)"| G["payment-sim<br/>fake gateway, pinned 100ms"]
 ```
 
 Everything is wired by hand in `bootstrap/CompositionRoot.java` — construction order
@@ -73,6 +81,24 @@ Everything is wired by hand in `bootstrap/CompositionRoot.java` — construction
 layer**. A service method opens the transaction (`jdbi.inTransaction(...)`), passes the
 handle to one or more repository methods, and commits or rolls back as a unit —
 see `BookingService.book`. Repositories never open transactions.
+
+The checkout — the write path everything in this course orbits:
+
+```mermaid
+sequenceDiagram
+    participant C as Customer
+    participant B as BookingService
+    participant DB as Postgres
+    participant G as payment-sim
+    C->>B: POST /v1/events/{id}/bookings
+    B->>DB: txn 1 — validate, claim inventory, insert PENDING booking
+    DB-->>B: commit
+    B->>G: charge (~100ms; no DB transaction held while waiting)
+    G-->>B: SUCCEEDED / DECLINED
+    B->>DB: txn 2 — settle CONFIRMED, or FAILED + release inventory
+    DB-->>B: commit
+    B-->>C: 201 CONFIRMED / 402 PAYMENT_DECLINED
+```
 
 ## Configuration (properties file, validated at boot)
 
@@ -116,18 +142,31 @@ Seed against a different database: `./gradlew seed -PconfigFile=path/to/other.pr
 
 ## Endpoints
 
+The consumer API is **versioned under `/v1`** — the full contract (versioning
+policy, pagination, the error-code catalog) lives in [`docs/api.md`](docs/api.md)
+and is enforced by a test that fails the build when the catalog drifts from the
+code. Old unversioned paths return a structured 404 pointing at the `/v1`
+equivalent.
+
 | Method | Path | Auth | Notes |
 |---|---|---|---|
-| POST | `/auth/login` | — | `{email, password}` → `{token, customer}` (bearer token) |
-| GET | `/auth/me` | ✓ | current customer |
-| GET | `/events?limit=&offset=` | — | paginated list |
-| GET | `/events/{id}` | — | detail + sections/tiers summary |
-| GET | `/events/{id}/availability` | — | full seat map with statuses + standing capacity per section |
-| POST | `/events/{id}/bookings` | ✓ | `{seatIds[], standing: [{sectionId, quantity}]}` — any mix → 201 CONFIRMED, 409 conflict, 402 declined, 502 gateway down |
-| GET | `/me/bookings` | ✓ | the customer's bookings with status |
-| GET | `/organizers/{id}/events` | — | events per organizer |
-| GET | `/health`, `/ready` | — | liveness / readiness |
+| POST | `/v1/auth/login` | — | `{email, password}` → `{token, customer}` (bearer token) |
+| GET | `/v1/auth/me` | ✓ | current customer |
+| GET | `/v1/events?limit=&cursor=` | — | cursor-paginated list: follow `nextCursor` until `null`; `offset` is rejected with a helpful 400 |
+| GET | `/v1/events/{id}` | — | detail + sections/tiers summary |
+| GET | `/v1/events/{id}/availability` | — | full seat map with statuses + standing capacity per section |
+| POST | `/v1/events/{id}/bookings` | ✓ | `{seatIds[], standing: [{sectionId, quantity}]}` — any mix → 201 CONFIRMED, 409 conflict, 402 declined, 502 gateway down |
+| GET | `/v1/me/bookings` | ✓ | the customer's bookings with status |
+| GET | `/v1/organizers/{id}/events` | — | events per organizer |
+| GET | `/health`, `/ready` | — | liveness / readiness (unversioned: their consumer is the infrastructure) |
 | GET | `/` | — | demo storefront (static page) |
+
+`labs/partner-sim/` contains a zero-dependency consumer simulator that walks the
+whole API and strictly asserts every response shape against the contract:
+
+```bash
+node labs/partner-sim/partner-sim.mjs   # PARTNER-SIM OK — N shape checks passed
+```
 
 Seeded demo login: `ada@example.com` / `demo` (plus `customer1..199@example.com`, same
 password — k6 logs in as these).

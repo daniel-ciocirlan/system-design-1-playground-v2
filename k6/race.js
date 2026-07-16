@@ -16,6 +16,7 @@ import { check, fail } from 'k6';
 import { Counter } from 'k6/metrics';
 
 const BASE_URL = __ENV.BASE_URL || 'http://localhost:8080';
+const API = `${BASE_URL}/v1`;   // all consumer routes are versioned
 const DURATION = __ENV.DURATION || '60s';
 const VUS = Number(__ENV.VUS || 30);
 const EVENT_ID = __ENV.EVENT_ID; // optional; setup picks one if unset
@@ -39,7 +40,7 @@ export const options = {
 };
 
 export function setup() {
-  const login = http.post(`${BASE_URL}/auth/login`,
+  const login = http.post(`${API}/auth/login`,
       JSON.stringify({ email: 'customer1@example.com', password: 'demo' }),
       { headers: { 'Content-Type': 'application/json' } });
   if (login.status !== 200) {
@@ -49,7 +50,7 @@ export function setup() {
 
   let eventId = EVENT_ID;
   if (!eventId) {
-    const res = http.get(`${BASE_URL}/events?limit=100`);
+    const res = http.get(`${API}/events?limit=100`);
     const onSale = res.json('items').filter((e) => e.status === 'ON_SALE');
     if (onSale.length === 0) fail('no ON_SALE events — seed first');
     eventId = onSale[0].id;
@@ -59,7 +60,7 @@ export function setup() {
 }
 
 export default function (data) {
-  const availability = http.get(`${BASE_URL}/events/${data.eventId}/availability`, {
+  const availability = http.get(`${API}/events/${data.eventId}/availability`, {
     tags: { name: 'availability' },
   });
   if (availability.status !== 200) return;
@@ -78,7 +79,7 @@ export default function (data) {
   if (seatId === null) return; // event sold out — the race is over
 
   const res = http.post(
-    `${BASE_URL}/events/${data.eventId}/bookings`,
+    `${API}/events/${data.eventId}/bookings`,
     JSON.stringify({ seatIds: [seatId] }),
     {
       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${data.token}` },

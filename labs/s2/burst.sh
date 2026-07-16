@@ -14,7 +14,7 @@ set -euo pipefail
 MODE=$1; EVENT=$2; TARGET=$3; N=${4:-30}
 BASE=${BASE_URL:-http://localhost:8080}
 
-TOKEN=$(curl -s -X POST "$BASE/auth/login" -H 'Content-Type: application/json' \
+TOKEN=$(curl -s -X POST "$BASE/v1/auth/login" -H 'Content-Type: application/json' \
   -d '{"email":"ada@example.com","password":"demo"}' | python3 -c "import json,sys; print(json.load(sys.stdin)['token'])")
 
 if [ "$MODE" = "seat" ]; then
@@ -25,6 +25,6 @@ fi
 
 echo "firing $N simultaneous '$MODE' bookings at event $EVENT, target $TARGET ..."
 seq 1 "$N" | xargs -P "$N" -I{} curl -s -o /dev/null -w '%{http_code}\n' \
-  -X POST "$BASE/events/$EVENT/bookings" \
+  -X POST "$BASE/v1/events/$EVENT/bookings" \
   -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" \
   -d "$BODY" | sort | uniq -c

@@ -8,6 +8,7 @@ import com.rockthecode.ticketing.domain.SectionKind;
 import org.jdbi.v3.core.Handle;
 import org.jdbi.v3.core.mapper.RowMapper;
 
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -41,12 +42,23 @@ public final class EventRepository {
             join venues v on v.id = e.venue_id
             """;
 
-    public List<Event> list(Handle handle, int limit, int offset) {
-        return handle.createQuery(EVENT_SELECT + " order by e.starts_at, e.id limit :limit offset :offset")
-                .bind("limit", limit)
-                .bind("offset", offset)
-                .map(EVENT_MAPPER)
-                .list();
+    /**
+     * Keyset page: rows strictly after the (starts_at, id) position, in that order.
+     * Null position means "from the top". The composite row-value comparison is the
+     * whole trick: the page is defined by a VALUE in the ordering, not a row count,
+     * so concurrent inserts and deletes cannot shift it.
+     */
+    public List<Event> listPage(Handle handle, Instant afterStartsAt, Long afterId, int count) {
+        String where = afterStartsAt == null
+                ? ""
+                : " where (e.starts_at, e.id) > (:afterStartsAt, :afterId)";
+        var query = handle.createQuery(
+                        EVENT_SELECT + where + " order by e.starts_at, e.id limit :count")
+                .bind("count", count);
+        if (afterStartsAt != null) {
+            query.bind("afterStartsAt", afterStartsAt).bind("afterId", afterId);
+        }
+        return query.map(EVENT_MAPPER).list();
     }
 
     public Optional<Event> findById(Handle handle, long id) {

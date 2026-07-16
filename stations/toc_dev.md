@@ -13,11 +13,12 @@ exists, because the recording shows the failure first.
 
 | Item | State |
 |---|---|
-| Last completed milestone | **M2 (S2)** — isolation knob (`db.booking-isolation-level`, claim txn only), 40001/40P01/23505→409 translation, V3 (dedupe + unique `uq_booking_seats_seat`), section `FOR UPDATE` locks, `k6/race.js` + `labs/s2` (burst.sh, anomalies.sql, shrink), `LastSeatRaceIT` (2 barrier pin-tests), 14 ITs green. Registry items #1/#2 struck. Full evidence + recording plan in `stations/s2.md` |
-| Next milestone | **M3 (S3)** — not started |
-| Git | `s0`/`s1` handled by user; M2 work uncommitted on `master` — commit + tag `s2` before M3. NOTE: s2.md documents TWO logical commits (A = knob+mapping, B = fixes) — consider committing that way for the student diff |
+| Last completed milestone | **M3 (S3)** — `/v1` route prefix (+ `UNVERSIONED_PATH` 404 pointer; ops routes stay unversioned), cursor pagination on GET /v1/events (`EventCursor` base64url of `starts_at\|id`, keyset `listPage`, `EventSlice` limit+1 trick, `EventPage {items, nextCursor}`), offset rejected with pointer 400, `docs/api.md` (12-code error catalog) + `ErrorCatalogContractTest` (source-scan ↔ doc table, both directions), `labs/partner-sim/` (Node zero-dep strict-shape consumer; break-on-rename verified: exit 1 with exact JSON path), `labs/s3/` drift lab (phased churn + walk offset\|cursor; recorded: offset drifts 3/3 runs — skips AND duplicates — cursor exact-once), `ApiV1ContractIT` (8 pins incl. route-table versioning enforcement via `allHttpHandlers()`). 23 tests green. Full recording plan in `stations/s3.md` |
+| Next milestone | **M4 (S4)** — not started |
+| Git | tags `s0`/`s1`/`s2` exist; M3 work uncommitted on `master` — commit + tag `s3`. NOTE: s3.md documents FOUR logical commits (A = /v1+clients, B = cursor alongside offset [expand], C = reject offset [contract] + ApiV1ContractIT, D = docs/api.md + contract test + partner-sim) — commit that way for the student diff. Commit B needs the two TEMPORARY offset blocks (exact code in s3.md §5.3/§5.4) which do NOT exist in the final tree |
 | Compose stack | postgres + payment-sim + app; V3 catalog, isolation READ_COMMITTED (knob kept in config — documented exception to the flag-prune rule) |
-| Baseline numbers | S2 2m run: booking p95 119.5ms, availability 14.3ms, 0 failures — fixes cost nothing at steady load (s2.md §8). S0/S1 numbers preserved in their files |
+| Baseline numbers | S3 2m run: booking p95 113.0ms, availability 13.4ms, event_detail 8.1ms, list_events 1.67ms, login 47.5ms, 0/8,431 failures — versioning + cursors cost nothing (s3.md). Earlier numbers preserved in each station's file |
+| Engagement layer (added 2026-07-16) | `SCOREBOARD.md` (road map w/ S8 boss + before/after rows + design-review lines) and `labs/gauntlet/gauntlet.sh` (6 weapons, verified 6/6 green). Every future milestone: add weapon + scoreboard row + "Engagement beats" block in sN.md — see the standing checklist after the DoD below. Mermaid diagrams now in README, docs/api.md, labs/s3, and s0–s3 recording plans |
 
 **The project in one paragraph.** Event-ticketing backend for a system-design course:
 Java 21, Javalin 6, JDBI 3 + HikariCP, Flyway, PostgreSQL 16, Gradle (Kotlin DSL),
@@ -44,12 +45,16 @@ Demo login: `ada@example.com` / `demo`; k6 uses `customer1..N@example.com` / `de
 ErrorMapper, CorrelationId), `service` (EventService, BookingService + domain
 exceptions), `repository` (Event/Seat/Section/Booking/Organizer), `domain` (records),
 `config`, `bootstrap`, `ops` (health/ready, RequestTracker drain), `seed/SeedMain`.
-Migrations in `src/main/resources/db/migration/` (V1 schema, V2 standing sections).
-Tests in `src/test/java/` (BookingFlowIT, AvailabilityRepositoryIT, TestDatabase,
-Fixtures — 7 tests, all green). Load: `k6/baseline.js`. Docs: `README.md`
-(student-facing onboarding), `stations/toc.md` (teaching TOC), `stations/sN.md`
-(recording plan per station; `s0.md` exists), this file (build plan). Endpoint list
-and config-property table live in the README — trust them.
+Migrations in `src/main/resources/db/migration/` (V1 schema, V2 venue templates,
+V3 booking integrity — never edit old ones, Flyway checksums). Tests in
+`src/test/java/` (BookingFlowIT, ApiV1ContractIT, VenueTemplateIT, LastSeatRaceIT,
+AvailabilityRepositoryIT, ErrorCatalogContractTest + TestDatabase/TestPaymentSim/
+Fixtures — 23 tests, all green). Load: `k6/` (baseline, conflict, race). Labs:
+`labs/s1..s3`, `labs/partner-sim`. Docs: `README.md` (student-facing onboarding),
+`docs/api.md` (the v1 API contract — enforced by ErrorCatalogContractTest),
+`stations/toc.md` (teaching TOC), `stations/sN.md` (recording plan per station;
+s0–s3 exist), this file (build plan). Endpoint list and config-property table live
+in the README — trust them.
 
 **Commands.**
 
@@ -79,7 +84,14 @@ docker compose down -v                        # full reset
   deprecated); `bindList` throws on empty lists — guard call sites.
 - The seed is deterministic and REFUSES a non-empty DB by design; migrations must
   keep `./gradlew seed` working on a fresh DB.
-- The API is currently unversioned; `/v1` arrives in M3 — don't add it earlier.
+- The consumer API is versioned under `/v1` (since M3); ops routes and the
+  storefront stay unversioned. New endpoints go under `/v1` and must be added to
+  `docs/api.md` — new error codes too, or `ErrorCatalogContractTest` fails (codes
+  must stay string literals at emit sites; the test scans the source). The prefix
+  itself is enforced: `ApiV1ContractIT.everyRouteIsVersionedOrADeliberateOpsException`
+  inspects the live route table; a new unversioned route must join its allowlist.
+- GET /v1/events is cursor-paginated; `offset` is rejected. Anything listing events
+  must follow `nextCursor`.
 - Auto-memory (`~/.claude/.../memory/`) holds the two host quirks above; keep it in
   sync if they change.
 
@@ -97,6 +109,40 @@ docker compose down -v                        # full reset
 6. Git tag `sN`.
 7. The **status board** at the top of this file updated (last completed / next /
    anything a fresh session must know that changed).
+8. **Gauntlet updated and green**: if the station fixed a break, its attack joins
+   `labs/gauntlet/gauntlet.sh` as a weapon; the FULL gauntlet runs green on the
+   final state (`./labs/gauntlet/gauntlet.sh`).
+9. **Scoreboard updated**: new row in `SCOREBOARD.md` (attack / before / after with
+   the recorded hero numbers), station turned green on the road map, and a "say it
+   in a design review" line added.
+
+**Engagement architecture (standing checklist — every station's sN.md gets an
+"Engagement beats" block near the top):**
+- **Hero number** — one before/after stat the student can replicate and repeat
+  ("664 double-sells → 0"). Goes in the scoreboard row.
+- **War story slot** — one REAL, public, citable incident or source per station
+  (Kleppmann's write-skew doctors for S2, Hyrum's Law for S3, Stripe's idempotency
+  docs for S4, the Ticketmaster 2022 on-sale meltdown reserved for S8). Never
+  fabricate incidents; when in doubt cite documentation that exists because of the
+  failure mode.
+- **Boss-fight line** — S8's 10:00 on-sale spike is announced at S0 (road map in
+  SCOREBOARD.md); every station closes with one line of progress against it
+  ("it can still flatten us, but it can no longer make us sell a chair twice").
+- **Gauntlet close** — end the chapter re-running every weapon collected so far;
+  the growing green list is the pride mechanic, and later stations (S7 schema
+  change, S9 replicas, S10 cache) are EXPECTED to re-trip old weapons — that's a
+  feature, stage it.
+- **Identity close** — the zoom-out sentences delivered in second person: "you can
+  now say X in a design review and defend it." Identity shift, not just artifact.
+- **Scale cameo** — foundations stations tell their lesson in scale vocabulary
+  (S2 = coordination scope is THE scaling lever; S3 = you can't scale an API whose
+  consumers break on contact) and may end with a 30-second knob-crank teaser of a
+  future break (crank browse rate or PAYMENT_LATENCY_MS, point at the wobble, name
+  the station that fixes it).
+- **Mermaid slide asset** — at least one diagram per station showing the system
+  design shape (sequence/flowchart/ER), placed in the sN.md at the segment where
+  it goes on screen. Student-facing diagrams live in README/docs/labs; GitHub
+  renders them.
 
 **Standing constraints:** no Spring/DI/ORM ever; new infrastructure (Redis, nginx,
 pgbouncer, toxiproxy, …) enters via docker-compose only, wired visibly; money stays
@@ -188,10 +234,23 @@ fix (run 50 iterations); ladder run scripted so it's reproducible on camera.
 
 ---
 
-## M3 (S3) — Consumers & contracts
+## M3 (S3) — Consumers & contracts ✅ DONE (tag `s3` to be created — see status board)
 
-**Scope:** version the API, replace offset pagination on the hot list, formalize the
-error catalog, and build the consumer that the break shatters.
+Built and verified: `/v1` prefix + `UNVERSIONED_PATH` pointer (decision: 404 with
+pointer, NOT 301 — redirects hide the migration and mangle POSTs); cursor pagination
+(opaque base64url keyset of `starts_at|id`, id tiebreak tested with same-timestamp
+events, limit+1 hasMore, `nextCursor` always present / null on last page); offset →
+helpful 400; `docs/api.md` + source-scan `ErrorCatalogContractTest` (12 codes, both
+directions, ≥10 sanity floor); `labs/partner-sim/` strict-shape consumer (break
+verified live: venueName rename → exit 1 with JSON path, while UI degraded silently
+and k6 stayed green); `labs/s3/` drift lab (offset drifted 3/3 recorded runs, cursor
+exact-once). Acceptance met: drift scripted+captured, partner-sim green then loudly
+broken on a throwaway branch, all ITs on /v1, 22 green, baseline captured. Recording
+plan: `stations/s3.md` (four logical commits; commit B's TEMPORARY offset code is in
+the doc, not the tree).
+
+**Scope (original):** version the API, replace offset pagination on the hot list,
+formalize the error catalog, and build the consumer that the break shatters.
 
 **Work:**
 - `/v1/...` route prefix; unversioned routes 301 → `/v1` (or 404 with pointer —

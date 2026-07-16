@@ -1,0 +1,125 @@
+# Ticketing API — v1 reference
+
+This document is the contract. If the API and this page disagree, one of them has a
+bug — and a test (`ErrorCatalogContractTest`) fails the build when the error catalog
+below drifts from what the code can actually emit.
+
+## Versioning
+
+The version is in the path: every consumer route lives under `/v1`. Within `v1`:
+
+- **We may add** new endpoints, new optional request fields, and new response fields.
+  Consumers must ignore response fields they don't recognize.
+- **We will not** rename or remove a response field, change a field's type or meaning,
+  change an endpoint's path or method, or repurpose an error code. Any of those is a
+  breaking change and ships as `/v2` alongside a deprecation window for `/v1`.
+
+Requests to old, unversioned paths (`/events`, `/auth/login`, …) return
+`404 UNVERSIONED_PATH` with a pointer to the `/v1` equivalent — deliberately not a
+redirect, so the migration is explicit and `POST` bodies are never replayed by a
+client's redirect policy.
+
+`GET /health` and `GET /ready` are unversioned on purpose: their consumer is the
+infrastructure, not an API client.
+
+## Authentication
+
+`POST /v1/auth/login` with `{email, password}` returns `{token, customer}`. Send the
+token as `Authorization: Bearer <token>` on endpoints marked **auth** below. Tokens
+are opaque; do not parse them.
+
+## Conventions
+
+- All bodies are JSON. Money is always **integer minor units** (`priceMinorUnits`,
+  `totalMinorUnits`); there are no floats anywhere in the contract.
+- Timestamps are ISO-8601 UTC strings (`2026-08-01T19:30:00Z`).
+- Every response carries an `X-Correlation-Id` header (echoed from the request or
+  generated). Quote it when reporting a problem — it keys our server-side logs.
+
+## Endpoints
+
+| Method | Path | Auth | Returns |
+|---|---|---|---|
+| POST | `/v1/auth/login` | — | `{token, customer}` |
+| GET | `/v1/auth/me` | auth | current customer |
+| GET | `/v1/events?limit=&cursor=` | — | paginated event list (see below) |
+| GET | `/v1/events/{id}` | — | event detail: sections + pricing tiers |
+| GET | `/v1/events/{id}/availability` | — | full seat map + standing capacity per section |
+| POST | `/v1/events/{id}/bookings` | auth | `201` booking confirmation |
+| GET | `/v1/me/bookings` | auth | the caller's bookings |
+| GET | `/v1/organizers/{id}/events` | — | events per organizer (unpaginated — small) |
+
+### Pagination: `GET /v1/events`
+
+Cursor-based. The response is:
+
+```json
+{ "items": [ ... ], "nextCursor": "MjAyNi0wOC0wMVQxOTozMDowMFp8NDI" }
+```
+
+- `limit` — page size, 1–100, default 20.
+- `cursor` — the `nextCursor` value from the previous page, passed back **unmodified**.
+  Omit it for the first page.
+- `nextCursor` is always present: a string when another page exists, `null` on the
+  last page. Branch on `null`; never infer the end from a short page.
+
+```mermaid
+sequenceDiagram
+    participant P as Consumer
+    participant API as GET /v1/events
+    P->>API: ?limit=20
+    API-->>P: 20 items, nextCursor "Mj...Qz"
+    P->>API: ?limit=20&cursor=Mj...Qz
+    API-->>P: 20 items, nextCursor "Nk...x1"
+    P->>API: ?limit=20&cursor=Nk...x1
+    API-->>P: 10 items, nextCursor null
+    Note over P,API: null = the end. A FULL page can also be the last one — only the cursor knows.
+```
+- The cursor is **opaque**. Do not parse, construct, or store it long-term; its
+  format may change at any time without a version bump. A malformed cursor is a
+  `400 VALIDATION_FAILED`.
+- A cursor walk is **stable under concurrent writes**: every event that exists for
+  the whole walk is returned exactly once. (This is why `offset` is not offered:
+  offset pages shift when rows are inserted or deleted ahead of your position,
+  silently duplicating or skipping items.)
+- `offset` is rejected with `400 VALIDATION_FAILED` and a message pointing here.
+
+### Booking: `POST /v1/events/{id}/bookings`
+
+Body: `{"seatIds": [1,2], "standing": [{"sectionId": 7, "quantity": 2}]}` — any mix,
+at least one of the two. `201` returns the confirmation with `bookingId`, `status`
+and `totalMinorUnits`. Losing a race for a seat is a `409`, a declined card is a
+`402` — both are expected outcomes, not errors; see the catalog.
+
+## Errors
+
+Every non-2xx response has the same envelope:
+
+```json
+{ "code": "SEAT_ALREADY_SOLD", "message": "human-readable detail", "traceId": "…", "fields": [ ... ] }
+```
+
+`code` is the machine-readable contract — branch on it, never on `message`, which
+may be reworded at any time. `fields` appears only on validation failures, one
+`{field, message}` entry per problem. `traceId` links the response to our logs.
+
+### Error catalog
+
+Every `code` the v1 API can return. A code's meaning is frozen for the lifetime of
+`v1`; new codes may be added (consumers should treat an unknown code on a known
+status like the closest generic one).
+
+| Code | HTTP | When |
+|---|---|---|
+| `VALIDATION_FAILED` | 400 | malformed input: bad body, bad path/query param, malformed cursor, `offset` supplied |
+| `UNAUTHORIZED` | 401 | missing/invalid/expired bearer token on an auth endpoint |
+| `PAYMENT_DECLINED` | 402 | the gateway declined the charge; nothing was booked |
+| `NOT_FOUND` | 404 | no such resource, or no such route |
+| `UNVERSIONED_PATH` | 404 | you called a pre-versioning path; the message points at the `/v1` equivalent |
+| `EVENT_NOT_ON_SALE` | 409 | the event exists but is not currently selling |
+| `SEAT_ALREADY_SOLD` | 409 | another booking took one of the requested seats first; nothing was charged |
+| `STANDING_SOLD_OUT` | 409 | a standing section lacks the requested quantity; nothing was charged |
+| `BOOKING_CONFLICT` | 409 | another booking raced yours; nothing was charged — safe to retry |
+| `INTERNAL_ERROR` | 500 | unexpected server fault; report the `traceId` |
+| `PAYMENT_UNAVAILABLE` | 502 | payment gateway unreachable; the booking was not confirmed |
+| `SHUTTING_DOWN` | 503 | the instance is draining for shutdown; retry against the pool |

@@ -93,16 +93,22 @@ public final class App {
             }
         });
 
+        // Ops endpoints are unversioned on purpose: their consumer is the
+        // infrastructure (load balancer, orchestrator), not an API client, and that
+        // contract doesn't evolve with the product API.
         server.get("/health", root.healthController()::health);
         server.get("/ready", root.healthController()::ready);
-        server.post("/auth/login", root.authController()::login);
-        server.get("/auth/me", root.authController()::me);
-        server.get("/events", root.eventController()::list);
-        server.get("/events/{id}", root.eventController()::detail);
-        server.get("/events/{id}/availability", root.eventController()::availability);
-        server.post("/events/{id}/bookings", root.bookingController()::create);   // auth required
-        server.get("/me/bookings", root.bookingController()::myBookings);         // auth required
-        server.get("/organizers/{id}/events", root.organizerController()::listEvents);
+
+        // The consumer-facing API lives under /v1 — the version is part of the
+        // contract, promised in the path where no client can consume it by accident.
+        server.post("/v1/auth/login", root.authController()::login);
+        server.get("/v1/auth/me", root.authController()::me);
+        server.get("/v1/events", root.eventController()::list);
+        server.get("/v1/events/{id}", root.eventController()::detail);
+        server.get("/v1/events/{id}/availability", root.eventController()::availability);
+        server.post("/v1/events/{id}/bookings", root.bookingController()::create);   // auth required
+        server.get("/v1/me/bookings", root.bookingController()::myBookings);         // auth required
+        server.get("/v1/organizers/{id}/events", root.organizerController()::listEvents);
 
         ErrorMapper.install(server);
         return server;

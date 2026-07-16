@@ -11,6 +11,7 @@ import com.rockthecode.ticketing.repository.SeatRepository;
 import com.rockthecode.ticketing.repository.SectionRepository;
 import org.jdbi.v3.core.Jdbi;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -42,8 +43,17 @@ public final class EventService {
         this.organizers = organizers;
     }
 
-    public List<Event> listEvents(int limit, int offset) {
-        return jdbi.withHandle(handle -> events.list(handle, limit, offset));
+    /** One page of events plus whether another page exists after it. */
+    public record EventSlice(List<Event> items, boolean hasMore) {}
+
+    public EventSlice listEvents(int limit, Instant afterStartsAt, Long afterId) {
+        return jdbi.withHandle(handle -> {
+            // why: fetch one row beyond the page — its presence answers "is there a
+            // next page?" without a COUNT query or a trailing empty page.
+            List<Event> rows = events.listPage(handle, afterStartsAt, afterId, limit + 1);
+            boolean hasMore = rows.size() > limit;
+            return new EventSlice(hasMore ? List.copyOf(rows.subList(0, limit)) : rows, hasMore);
+        });
     }
 
     public EventDetail getEvent(long eventId) {

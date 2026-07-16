@@ -16,6 +16,7 @@ import { check, fail } from 'k6';
 import { Counter } from 'k6/metrics';
 
 const BASE_URL = __ENV.BASE_URL || 'http://localhost:8080';
+const API = `${BASE_URL}/v1`;   // all consumer routes are versioned
 const DURATION = __ENV.DURATION || '2m';
 const BROWSE_RPS = Number(__ENV.BROWSE_RPS || 20);
 const BOOKING_RPS = Number(__ENV.BOOKING_RPS || 5);
@@ -69,7 +70,7 @@ export function setup() {
   // number this course ever compares against.
   const tokens = [];
   for (let i = 1; i <= LOGIN_POOL; i++) {
-    const res = http.post(`${BASE_URL}/auth/login`,
+    const res = http.post(`${API}/auth/login`,
         JSON.stringify({ email: `customer${i}@example.com`, password: 'demo' }),
         { headers: { 'Content-Type': 'application/json' }, tags: { name: 'login' } });
     if (res.status !== 200) {
@@ -78,9 +79,9 @@ export function setup() {
     tokens.push(res.json('token'));
   }
 
-  const res = http.get(`${BASE_URL}/events?limit=100`, { tags: { name: 'list_events' } });
+  const res = http.get(`${API}/events?limit=100`, { tags: { name: 'list_events' } });
   if (res.status !== 200) {
-    fail(`GET /events returned ${res.status} — is the app up?`);
+    fail(`GET /v1/events returned ${res.status} — is the app up?`);
   }
   const onSale = res.json('items').filter((e) => e.status === 'ON_SALE');
   if (onSale.length === 0) {
@@ -99,14 +100,14 @@ function randomToken(data) {
 }
 
 export function browse(data) {
-  const list = http.get(`${BASE_URL}/events?limit=20`, { tags: { name: 'list_events' } });
+  const list = http.get(`${API}/events?limit=20`, { tags: { name: 'list_events' } });
   check(list, { 'list 200': (r) => r.status === 200 });
 
   const id = randomEvent(data);
-  const detail = http.get(`${BASE_URL}/events/${id}`, { tags: { name: 'event_detail' } });
+  const detail = http.get(`${API}/events/${id}`, { tags: { name: 'event_detail' } });
   check(detail, { 'detail 200': (r) => r.status === 200 });
 
-  const availability = http.get(`${BASE_URL}/events/${id}/availability`, {
+  const availability = http.get(`${API}/events/${id}/availability`, {
     tags: { name: 'availability' },
   });
   check(availability, { 'availability 200': (r) => r.status === 200 });
@@ -114,7 +115,7 @@ export function browse(data) {
 
 export function book(data) {
   const id = randomEvent(data);
-  const availability = http.get(`${BASE_URL}/events/${id}/availability`, {
+  const availability = http.get(`${API}/events/${id}/availability`, {
     tags: { name: 'availability' },
   });
   if (availability.status !== 200) {
@@ -161,7 +162,7 @@ export function book(data) {
   }
 
   const res = http.post(
-    `${BASE_URL}/events/${id}/bookings`,
+    `${API}/events/${id}/bookings`,
     JSON.stringify(payload),
     {
       headers: {

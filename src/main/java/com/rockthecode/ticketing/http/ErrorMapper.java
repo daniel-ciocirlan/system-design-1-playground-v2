@@ -61,10 +61,24 @@ public final class ErrorMapper {
         // our error shape. The attribute guard keeps this from clobbering bodies our
         // own exception handlers already wrote.
         app.error(404, ctx -> {
-            if (ctx.attribute(HANDLED) == null) {
-                respond(ctx, 404, "NOT_FOUND", "no route for " + ctx.method() + " " + ctx.path(), null);
+            if (ctx.attribute(HANDLED) != null) {
+                return;
             }
+            // A pre-versioning API path deserves a pointer, not a shrug. Deliberately a
+            // 404, not a 301: redirects hide the contract change, and clients following
+            // one across a POST can drop the body (or downgrade the method) silently.
+            if (isUnversionedApiPath(ctx.path())) {
+                respond(ctx, 404, "UNVERSIONED_PATH",
+                        "this API is versioned; try /v1" + ctx.path() + " (see docs/api.md)", null);
+                return;
+            }
+            respond(ctx, 404, "NOT_FOUND", "no route for " + ctx.method() + " " + ctx.path(), null);
         });
+    }
+
+    private static boolean isUnversionedApiPath(String path) {
+        return path.startsWith("/auth/") || path.startsWith("/events")
+                || path.startsWith("/me/") || path.startsWith("/organizers/");
     }
 
     private static void respond(Context ctx, int status, String code, String message,
