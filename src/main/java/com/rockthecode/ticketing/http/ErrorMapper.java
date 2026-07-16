@@ -1,9 +1,12 @@
 package com.rockthecode.ticketing.http;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.rockthecode.ticketing.auth.ForbiddenException;
 import com.rockthecode.ticketing.auth.UnauthorizedException;
 import com.rockthecode.ticketing.ops.ShutdownInProgressException;
 import com.rockthecode.ticketing.service.ConflictException;
+import com.rockthecode.ticketing.service.IdempotencyInFlightException;
+import com.rockthecode.ticketing.service.IdempotencyKeyReuseException;
 import com.rockthecode.ticketing.service.NotFoundException;
 import com.rockthecode.ticketing.service.PaymentDeclinedException;
 import com.rockthecode.ticketing.service.PaymentUnavailableException;
@@ -45,6 +48,12 @@ public final class ErrorMapper {
                 respond(ctx, 409, e.code(), e.getMessage(), null));
         app.exception(UnauthorizedException.class, (e, ctx) ->
                 respond(ctx, 401, "UNAUTHORIZED", e.getMessage(), null));
+        app.exception(ForbiddenException.class, (e, ctx) ->
+                respond(ctx, 403, "FORBIDDEN", e.getMessage(), null));
+        app.exception(IdempotencyKeyReuseException.class, (e, ctx) ->
+                respond(ctx, 422, "IDEMPOTENCY_KEY_REUSE", e.getMessage(), null));
+        app.exception(IdempotencyInFlightException.class, (e, ctx) ->
+                respond(ctx, 409, "IDEMPOTENCY_KEY_IN_FLIGHT", e.getMessage(), null));
         app.exception(PaymentDeclinedException.class, (e, ctx) ->
                 respond(ctx, 402, "PAYMENT_DECLINED", e.getMessage(), null));
         app.exception(PaymentUnavailableException.class, (e, ctx) ->

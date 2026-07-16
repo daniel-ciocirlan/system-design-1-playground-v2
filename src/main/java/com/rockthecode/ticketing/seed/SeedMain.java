@@ -2,7 +2,9 @@ package com.rockthecode.ticketing.seed;
 
 import com.rockthecode.ticketing.App;
 import com.rockthecode.ticketing.auth.Passwords;
+import com.rockthecode.ticketing.auth.Tokens;
 import com.rockthecode.ticketing.config.AppConfig;
+import com.rockthecode.ticketing.repository.PartnerRepository;
 import com.rockthecode.ticketing.config.InvalidConfigException;
 import org.flywaydb.core.Flyway;
 import org.jdbi.v3.core.Handle;
@@ -41,6 +43,11 @@ public final class SeedMain {
     private static final int CUSTOMER_COUNT = 200;
     public static final String DEMO_EMAIL = "ada@example.com";
     public static final String DEMO_PASSWORD = "demo";
+
+    // Demo partner tokens — fixed so labs and recordings can use them verbatim.
+    // In production a token is generated once, shown once, and only its hash is kept.
+    public static final String PARTNER_TOKEN = "tk_live_tickethub_c8f2a9d4e61b7305";
+    public static final String DISABLED_PARTNER_TOKEN = "tk_live_retired_partner_00000000";
 
     private static final String[] ORGANIZERS = {
             "Northlight Productions", "Bluebird Events Co.", "Cascade Live",
@@ -138,6 +145,9 @@ public final class SeedMain {
         List<Long> customerIds = jdbi.withHandle(h -> insertCustomers(h, rng));
         System.out.printf("  %d customers created (password for all: %s; try %s)%n",
                 customerIds.size(), DEMO_PASSWORD, DEMO_EMAIL);
+        jdbi.useHandle(SeedMain::insertPartners);
+        System.out.printf("  2 partners created (ACTIVE token: %s; DISABLED token: %s)%n",
+                PARTNER_TOKEN, DISABLED_PARTNER_TOKEN);
 
         long totalSeats = 0;
         long totalSold = 0;
@@ -467,6 +477,25 @@ public final class SeedMain {
             case 5, 23, 42 -> "COMPLETED";
             default -> "ON_SALE";
         };
+    }
+
+    /** Each partner acts through a service-account customer; only token HASHES are stored. */
+    private static void insertPartners(Handle h) {
+        long hubCustomer = h.createQuery(
+                        "insert into customers (email, full_name, password_hash) values (:e, :n, :p) returning id")
+                .bind("e", "service+tickethub@example.com")
+                .bind("n", "TicketHub (service account)")
+                .bind("p", Passwords.hash(DEMO_PASSWORD))
+                .mapTo(Long.class).one();
+        long retiredCustomer = h.createQuery(
+                        "insert into customers (email, full_name, password_hash) values (:e, :n, :p) returning id")
+                .bind("e", "service+retired@example.com")
+                .bind("n", "Retired Partner (service account)")
+                .bind("p", Passwords.hash(DEMO_PASSWORD))
+                .mapTo(Long.class).one();
+        new PartnerRepository().insert(h, "TicketHub", Tokens.sha256Hex(PARTNER_TOKEN), "ACTIVE", hubCustomer);
+        new PartnerRepository().insert(h, "Retired Partner", Tokens.sha256Hex(DISABLED_PARTNER_TOKEN),
+                "DISABLED", retiredCustomer);
     }
 
     private static double soldFractionFor(String status, Random rng) {

@@ -4,8 +4,12 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.rockthecode.ticketing.auth.BearerAuth;
 import com.rockthecode.ticketing.auth.SessionStore;
 import com.rockthecode.ticketing.config.AppConfig;
+import com.rockthecode.ticketing.idempotency.DbIdempotencyStore;
+import com.rockthecode.ticketing.idempotency.IdempotencyStore;
+import com.rockthecode.ticketing.idempotency.InMemoryIdempotencyStore;
 import com.rockthecode.ticketing.http.AuthController;
 import com.rockthecode.ticketing.http.BookingController;
 import com.rockthecode.ticketing.http.EventController;
@@ -17,6 +21,7 @@ import com.rockthecode.ticketing.repository.BookingRepository;
 import com.rockthecode.ticketing.repository.CustomerRepository;
 import com.rockthecode.ticketing.repository.EventRepository;
 import com.rockthecode.ticketing.repository.OrganizerRepository;
+import com.rockthecode.ticketing.repository.PartnerRepository;
 import com.rockthecode.ticketing.repository.PaymentRepository;
 import com.rockthecode.ticketing.repository.SeatRepository;
 import com.rockthecode.ticketing.repository.SectionRepository;
@@ -74,20 +79,30 @@ public final class CompositionRoot implements AutoCloseable {
         PaymentRepository paymentRepository = new PaymentRepository();
         CustomerRepository customerRepository = new CustomerRepository();
         OrganizerRepository organizerRepository = new OrganizerRepository();
+        PartnerRepository partnerRepository = new PartnerRepository();
+
+        // one Authorization header, two auth models: sessions for humans, tokens for partners
+        BearerAuth bearerAuth = new BearerAuth(sessionStore, jdbi, partnerRepository);
+        IdempotencyStore idempotencyStore = "memory".equals(config.idempotencyStore())
+                ? new InMemoryIdempotencyStore()
+                : new DbIdempotencyStore();
 
         // --- services (own the transaction boundaries) ---
         EventService eventService =
                 new EventService(jdbi, eventRepository, seatRepository, sectionRepository, organizerRepository);
         BookingService bookingService = new BookingService(jdbi, eventRepository, seatRepository,
                 sectionRepository, bookingRepository, paymentRepository, paymentGateway,
-                org.jdbi.v3.core.transaction.TransactionIsolationLevel.valueOf(config.bookingIsolationLevel()));
+                org.jdbi.v3.core.transaction.TransactionIsolationLevel.valueOf(config.bookingIsolationLevel()),
+                idempotencyStore, objectMapper,
+                // a duplicate must outwait the original's worst case at the gateway
+                config.paymentTimeoutMs() + 1_000);
 
         // --- http handlers ---
         AuthController authController =
-                new AuthController(jdbi, customerRepository, sessionStore, objectMapper);
+                new AuthController(jdbi, customerRepository, sessionStore, bearerAuth, objectMapper);
         EventController eventController = new EventController(eventService);
         BookingController bookingController =
-                new BookingController(bookingService, sessionStore, objectMapper);
+                new BookingController(bookingService, bearerAuth, objectMapper);
         OrganizerController organizerController = new OrganizerController(eventService);
         HealthController healthController = new HealthController(dataSource, requestTracker);
 

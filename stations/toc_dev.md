@@ -13,12 +13,12 @@ exists, because the recording shows the failure first.
 
 | Item | State |
 |---|---|
-| Last completed milestone | **M3 (S3)** — `/v1` route prefix (+ `UNVERSIONED_PATH` 404 pointer; ops routes stay unversioned), cursor pagination on GET /v1/events (`EventCursor` base64url of `starts_at\|id`, keyset `listPage`, `EventSlice` limit+1 trick, `EventPage {items, nextCursor}`), offset rejected with pointer 400, `docs/api.md` (12-code error catalog) + `ErrorCatalogContractTest` (source-scan ↔ doc table, both directions), `labs/partner-sim/` (Node zero-dep strict-shape consumer; break-on-rename verified: exit 1 with exact JSON path), `labs/s3/` drift lab (phased churn + walk offset\|cursor; recorded: offset drifts 3/3 runs — skips AND duplicates — cursor exact-once), `ApiV1ContractIT` (8 pins incl. route-table versioning enforcement via `allHttpHandlers()`). 23 tests green. Full recording plan in `stations/s3.md` |
-| Next milestone | **M4 (S4)** — not started |
-| Git | tags `s0`/`s1`/`s2` exist; M3 work uncommitted on `master` — commit + tag `s3`. NOTE: s3.md documents FOUR logical commits (A = /v1+clients, B = cursor alongside offset [expand], C = reject offset [contract] + ApiV1ContractIT, D = docs/api.md + contract test + partner-sim) — commit that way for the student diff. Commit B needs the two TEMPORARY offset blocks (exact code in s3.md §5.3/§5.4) which do NOT exist in the final tree |
-| Compose stack | postgres + payment-sim + app; V3 catalog, isolation READ_COMMITTED (knob kept in config — documented exception to the flag-prune rule) |
-| Baseline numbers | S3 2m run: booking p95 113.0ms, availability 13.4ms, event_detail 8.1ms, list_events 1.67ms, login 47.5ms, 0/8,431 failures — versioning + cursors cost nothing (s3.md). Earlier numbers preserved in each station's file |
-| Engagement layer (added 2026-07-16) | `SCOREBOARD.md` (road map w/ S8 boss + before/after rows + design-review lines) and `labs/gauntlet/gauntlet.sh` (6 weapons, verified 6/6 green). Every future milestone: add weapon + scoreboard row + "Engagement beats" block in sN.md — see the standing checklist after the DoD below. Mermaid diagrams now in README, docs/api.md, labs/s3, and s0–s3 recording plans |
+| Last completed milestone | **M4 (S4)** — partner auth (V4 `partners`: SHA-256 `token_hash`, `status` revocation, service-account `customer_id`; `BearerAuth` resolves sessions→partner tokens; 403 FORBIDDEN distinct from 401; `docs/security.md` threat-model checklist) + idempotency keys (V5 `idempotency_keys`, `response_body` TEXT for byte-identical replay; `idempotency/` package: Db store = `ON CONFLICT DO NOTHING` claimed as FIRST statement of the claim txn, InMemory store = planted S8 debt behind `idempotency.store` flag, default db; replay 201s verbatim + `Idempotency-Replayed` header; 402 un-burns the key; gateway-unknown HOLDS the key → 409 IN_FLIGHT; new codes FORBIDDEN/IDEMPOTENCY_KEY_REUSE/IDEMPOTENCY_KEY_IN_FLIGHT, 15 total). payment-sim gained runtime `POST /admin/knobs`; partner-sim gained CLIENT_TIMEOUT_MS/RETRIES/STANDING/IDEMPOTENCY/PARTNER_TOKEN knobs + replay audit; `labs/s4/` (slow_gateway.sh, double_charge.sql, README w/ diagram). Break captured live (2 bookings/2 charges 497ms apart, 45,600 for a 22,800 intent) + fix (attempt 3 collects the original, byte-identical) + unheard-charge demo (registry #4, still armed). Registry: #3 struck, #9 added. **34 tests green, gauntlet 9/9.** Recording plan `stations/s4.md` |
+| Next milestone | **M5 (S5)** — not started |
+| Git | tags `s0`–`s3` exist; M4 work uncommitted on `master` — commit + tag `s4`. NOTE: s4.md documents THREE logical commits (A = partner auth, B = break tooling [partner-sim knobs + labs/s4 + sim admin endpoint], C = idempotency keys + docs + tests + gauntlet). All three exist fully in the final tree — no temporary code this time |
+| Compose stack | postgres + payment-sim (now with runtime `/admin/knobs`) + app; V5 catalog, isolation READ_COMMITTED, idempotency.store=db (both knobs kept in config — documented exceptions to the flag-prune rule) |
+| Baseline numbers | S4 2m run: booking p95 116.7ms, availability 14.1ms, event_detail 6.9ms, list_events 2.31ms, login 51.3ms, 0/8,431 failures — auth + keys cost nothing at steady load (s4.md). Earlier numbers preserved in each station's file |
+| Engagement layer | `SCOREBOARD.md` (road map w/ S8 boss + rows S0–S4 + design-review lines) and `labs/gauntlet/gauntlet.sh` (**9 weapons, verified 9/9 green**). Every future milestone: add weapon + scoreboard row + "Engagement beats" block in sN.md — see the standing checklist after the DoD below. Mermaid diagrams in README, docs/api.md, labs/s3, labs/s4, and s0–s4 recording plans |
 
 **The project in one paragraph.** Event-ticketing backend for a system-design course:
 Java 21, Javalin 6, JDBI 3 + HikariCP, Flyway, PostgreSQL 16, Gradle (Kotlin DSL),
@@ -36,7 +36,7 @@ storefront (static page in `src/main/resources/public/`, no build step) serves a
 **Planted weaknesses are course fuel — do not fix outside their stations.** They are
 DELIBERATELY invisible in student-facing artifacts: code comments, README, and the
 leak-pinning test were scrubbed (2026-07-09). The single source of truth is the
-**instructor-only registry at the bottom of `stations/s0.md`** — 8 items with code
+**instructor-only registry at the bottom of `stations/s0.md`** — 9 items with code
 locations, detonation recipes, and owning stations. Keep code/README/tests free of
 any hint when working on milestones; update the registry when a station burns an item.
 Demo login: `ada@example.com` / `demo`; k6 uses `customer1..N@example.com` / `demo`.
@@ -46,14 +46,17 @@ ErrorMapper, CorrelationId), `service` (EventService, BookingService + domain
 exceptions), `repository` (Event/Seat/Section/Booking/Organizer), `domain` (records),
 `config`, `bootstrap`, `ops` (health/ready, RequestTracker drain), `seed/SeedMain`.
 Migrations in `src/main/resources/db/migration/` (V1 schema, V2 venue templates,
-V3 booking integrity — never edit old ones, Flyway checksums). Tests in
-`src/test/java/` (BookingFlowIT, ApiV1ContractIT, VenueTemplateIT, LastSeatRaceIT,
+V3 booking integrity, V4 partners, V5 idempotency keys — never edit old ones,
+Flyway checksums). Packages added at M4: `idempotency/` (store interface + db/
+memory impls), `auth/BearerAuth`+`Tokens`. Tests in `src/test/java/` (BookingFlowIT,
+ApiV1ContractIT, IdempotencyIT, PartnerAuthIT, VenueTemplateIT, LastSeatRaceIT,
 AvailabilityRepositoryIT, ErrorCatalogContractTest + TestDatabase/TestPaymentSim/
-Fixtures — 23 tests, all green). Load: `k6/` (baseline, conflict, race). Labs:
-`labs/s1..s3`, `labs/partner-sim`. Docs: `README.md` (student-facing onboarding),
-`docs/api.md` (the v1 API contract — enforced by ErrorCatalogContractTest),
+Fixtures — 34 tests, all green). Load: `k6/` (baseline, conflict, race). Labs:
+`labs/s1..s4`, `labs/partner-sim`, `labs/gauntlet`. Docs: `README.md` (student-facing
+onboarding), `docs/api.md` (the v1 API contract — enforced by
+ErrorCatalogContractTest), `docs/security.md` (threat model), `SCOREBOARD.md`,
 `stations/toc.md` (teaching TOC), `stations/sN.md` (recording plan per station;
-s0–s3 exist), this file (build plan). Endpoint list and config-property table live
+s0–s4 exist), this file (build plan). Endpoint list and config-property table live
 in the README — trust them.
 
 **Commands.**
@@ -275,10 +278,24 @@ formalize the error catalog, and build the consumer that the break shatters.
 
 ---
 
-## M4 (S4) — Retries & auth
+## M4 (S4) — Retries & auth ✅ DONE (tag `s4` to be created — see status board)
 
-**Scope:** idempotent booking creation + bearer-token auth for the partner surface.
-Plant the in-memory-store debt deliberately.
+Built and verified: partner tokens (V4; SHA-256 at rest with the PBKDF2-vs-SHA256
+rationale in docs/security.md; 401/403 distinct; revocation via status column;
+service-account customer model) and idempotency keys (V5; key claimed inside the
+claim txn via ON CONFLICT DO NOTHING — the S2 unique-index move on a new invariant;
+byte-identical replay from a TEXT column; waiting duplicates; 402 un-burns; gateway-
+unknown holds the key). Decisions vs the original spec, documented in s4.md: V4+V5
+instead of a single V5 (one migration per commit); replay-only-successes semantics
+(Stripe contrast argued in §3); reconciliation and gateway-side keys DEFERRED to M5
+(registry #4 demonstrated at S4 §7 but not fixed); `request_hash` computed from
+canonical inputs, not the raw body. Acceptance met: before = 2 bookings + 2 charges
+for 1 intent (captured, 497ms apart); after = 1 booking, 1 charge, byte-compared
+replay; 16-thread concurrent-key IT (1 booking, all callers same bytes);
+unauthenticated write → 401 structured; partner-sim carries its token.
+
+**Scope (original):** idempotent booking creation + bearer-token auth for the
+partner surface. Plant the in-memory-store debt deliberately.
 
 **Work:**
 - `Idempotency-Key` header on `POST /v1/events/{id}/bookings`. Migration V5:

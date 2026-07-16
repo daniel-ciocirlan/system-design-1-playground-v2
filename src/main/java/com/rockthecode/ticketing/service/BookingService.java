@@ -1,7 +1,11 @@
 package com.rockthecode.ticketing.service;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rockthecode.ticketing.auth.Tokens;
 import com.rockthecode.ticketing.domain.BookingConfirmation;
 import com.rockthecode.ticketing.domain.BookingStatus;
+import com.rockthecode.ticketing.idempotency.IdempotencyStore;
 import com.rockthecode.ticketing.domain.CustomerBooking;
 import com.rockthecode.ticketing.domain.Event;
 import com.rockthecode.ticketing.domain.EventStatus;
@@ -50,11 +54,18 @@ public final class BookingService {
     private final PaymentRepository payments;
     private final PaymentGateway gateway;
     private final TransactionIsolationLevel claimIsolation;
+    private final IdempotencyStore idempotency;
+    private final ObjectMapper objectMapper;
+    // how long a duplicate request waits for the original's outcome before giving
+    // up with 409 IN_FLIGHT — must exceed the gateway's worst case (timeout + margin)
+    private final long replayWaitMs;
 
     public BookingService(Jdbi jdbi, EventRepository events, SeatRepository seats,
                           SectionRepository sections, BookingRepository bookings,
                           PaymentRepository payments, PaymentGateway gateway,
-                          TransactionIsolationLevel claimIsolation) {
+                          TransactionIsolationLevel claimIsolation,
+                          IdempotencyStore idempotency, ObjectMapper objectMapper,
+                          long replayWaitMs) {
         this.jdbi = jdbi;
         this.events = events;
         this.seats = seats;
@@ -63,20 +74,96 @@ public final class BookingService {
         this.payments = payments;
         this.gateway = gateway;
         this.claimIsolation = claimIsolation;
+        this.idempotency = idempotency;
+        this.objectMapper = objectMapper;
+        this.replayWaitMs = replayWaitMs;
     }
 
     /** What txn 1 claimed — everything the settle step needs. */
     private record Claim(long bookingId, long total, java.time.Instant createdAt,
                          List<SeatWithPrice> seats, List<StandingOrder> standing) {}
 
+    /** A booking call either executed the intent or replayed a previous execution. */
+    public sealed interface BookingResult {
+        /** Executed now. responseBody is the serialized confirmation — the exact bytes stored for replay. */
+        record Fresh(BookingConfirmation confirmation, String responseBody) implements BookingResult {}
+        /** A previous execution's stored response, returned verbatim. */
+        record Replayed(int statusCode, String responseBody) implements BookingResult {}
+    }
+
+    // control flow, not an error: txn 1 found the idempotency key already claimed
+    private static final class KeyHeldSignal extends RuntimeException {
+        private KeyHeldSignal() {
+            super(null, null, false, false); // no stack trace; never leaves this class
+        }
+    }
+
+    /** Keyless convenience: one attempt, no replay — the pre-idempotency behavior. */
     public BookingConfirmation book(long customerId, long eventId,
                                     List<Long> seatIds, List<StandingOrder> standing) {
+        return ((BookingResult.Fresh) book(customerId, eventId, seatIds, standing, null)).confirmation();
+    }
+
+    public BookingResult book(long customerId, long eventId,
+                              List<Long> seatIds, List<StandingOrder> standing,
+                              String idempotencyKey) {
+        if (idempotencyKey == null) {
+            return executeIntent(customerId, eventId, seatIds, standing, null, null);
+        }
+        // why: the hash makes the KEY the identity of an intent, not of a request —
+        // same key + same hash = retry (replay it), same key + different hash = bug (422)
+        String requestHash = requestHash(customerId, eventId, seatIds, standing);
+        long deadline = System.nanoTime() + replayWaitMs * 1_000_000L;
+
+        while (true) {
+            try {
+                return executeIntent(customerId, eventId, seatIds, standing,
+                        idempotencyKey, requestHash);
+            } catch (KeyHeldSignal held) {
+                var existing = jdbi.withHandle(h -> idempotency.find(h, idempotencyKey));
+                if (existing.isEmpty()) {
+                    continue; // the holder released it (failed attempt) — claim it fresh
+                }
+                if (!existing.get().requestHash().equals(requestHash)) {
+                    throw new IdempotencyKeyReuseException(idempotencyKey);
+                }
+                if (existing.get().completed()) {
+                    return new BookingResult.Replayed(
+                            existing.get().statusCode(), existing.get().responseBody());
+                }
+                // in flight: the original is still charging. Wait for ITS outcome
+                // rather than running the intent twice — that is the whole point.
+                if (System.nanoTime() > deadline) {
+                    throw new IdempotencyInFlightException(idempotencyKey);
+                }
+                sleepQuietly(40);
+            }
+        }
+    }
+
+    /**
+     * The three-step checkout. The idempotency-key claim, when a key is present,
+     * runs as the FIRST statement of the claim transaction: the key and the
+     * inventory are claimed atomically, so a rolled-back claim frees the key with
+     * no bookkeeping (in the db store; the memory store needs the explicit release).
+     */
+    private BookingResult executeIntent(long customerId, long eventId,
+                                        List<Long> seatIds, List<StandingOrder> standing,
+                                        String idempotencyKey, String requestHash) {
         // ----- txn 1: claim inventory, booking born PENDING ---------------------
         Claim claim;
         try {
-            claim = jdbi.inTransaction(claimIsolation, handle ->
-                    claimInventory(handle, customerId, eventId, seatIds, standing));
+            claim = jdbi.inTransaction(claimIsolation, handle -> {
+                if (idempotencyKey != null
+                        && !idempotency.tryClaim(handle, idempotencyKey, customerId, requestHash)) {
+                    throw new KeyHeldSignal();
+                }
+                return claimInventory(handle, customerId, eventId, seatIds, standing);
+            });
+        } catch (KeyHeldSignal held) {
+            throw held;
         } catch (RuntimeException e) {
+            releaseKeyQuietly(idempotencyKey);
             throw translateClaimFailure(e);
         }
 
@@ -86,24 +173,33 @@ public final class BookingService {
         try {
             charge = gateway.charge(claim.total(), "booking-" + claim.bookingId());
         } catch (PaymentGatewayException e) {
+            // NOTE: the idempotency key stays claimed. The gateway may have taken the
+            // money after we hung up — the outcome is UNKNOWN, so retries get "in
+            // flight", not a second charge. Resolving unknowns is reconciliation work.
             log.warn("gateway unreachable; booking {} left PENDING", claim.bookingId(), e);
             throw new PaymentUnavailableException(claim.bookingId(), e);
         }
 
         // ----- txn 2: settle ------------------------------------------------------
         if (charge.succeeded()) {
-            jdbi.useTransaction(handle -> {
-                payments.insert(handle, claim.bookingId(), claim.total(), "SUCCEEDED", charge.paymentId());
-                bookings.updateStatus(handle, claim.bookingId(), BookingStatus.CONFIRMED);
-            });
             BookingConfirmation confirmation = new BookingConfirmation(
                     claim.bookingId(), eventId, BookingStatus.CONFIRMED,
                     claim.seats().stream().map(SeatWithPrice::id).toList(),
                     claim.standing(), claim.total(), claim.createdAt());
+            // serialized ONCE, here: these exact bytes are the response now and the
+            // replay forever — stored in the same transaction that confirms the booking
+            String responseBody = serialize(confirmation);
+            jdbi.useTransaction(handle -> {
+                payments.insert(handle, claim.bookingId(), claim.total(), "SUCCEEDED", charge.paymentId());
+                bookings.updateStatus(handle, claim.bookingId(), BookingStatus.CONFIRMED);
+                if (idempotencyKey != null) {
+                    idempotency.storeResponse(handle, idempotencyKey, 201, responseBody, claim.bookingId());
+                }
+            });
             // why: logged after COMMIT — a booking is only news once it is durable.
             log.info("booking confirmed: bookingId={}, customerId={}, eventId={}, seats={}, standing={}, totalMinorUnits={}",
                     claim.bookingId(), customerId, eventId, confirmation.seatIds(), standing, claim.total());
-            return confirmation;
+            return new BookingResult.Fresh(confirmation, responseBody);
         }
 
         jdbi.useTransaction(handle -> {
@@ -113,10 +209,50 @@ public final class BookingService {
                 seats.markAvailable(handle, seatIds);
             }
             bookings.deleteTicketLines(handle, claim.bookingId());
+            if (idempotencyKey != null) {
+                // declined = terminal, no money moved: un-burn the key so a retry
+                // (say, after the customer fixes their card) is a fresh attempt
+                idempotency.release(handle, idempotencyKey);
+            }
         });
         log.info("booking failed (payment declined): bookingId={}, customerId={}, eventId={}",
                 claim.bookingId(), customerId, eventId);
         throw new PaymentDeclinedException(claim.bookingId());
+    }
+
+    /** Canonical fingerprint of an intent: same inputs, same hash, order-independent. */
+    private static String requestHash(long customerId, long eventId,
+                                      List<Long> seatIds, List<StandingOrder> standing) {
+        String canonical = customerId + "|" + eventId
+                + "|seats=" + seatIds.stream().sorted().map(String::valueOf).collect(Collectors.joining(","))
+                + "|standing=" + standing.stream()
+                        .sorted(java.util.Comparator.comparingLong(StandingOrder::sectionId))
+                        .map(order -> order.sectionId() + ":" + order.quantity())
+                        .collect(Collectors.joining(","));
+        return Tokens.sha256Hex(canonical);
+    }
+
+    private String serialize(BookingConfirmation confirmation) {
+        try {
+            return objectMapper.writeValueAsString(confirmation);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("could not serialize booking confirmation", e);
+        }
+    }
+
+    private void releaseKeyQuietly(String idempotencyKey) {
+        if (idempotencyKey != null) {
+            jdbi.useHandle(handle -> idempotency.release(handle, idempotencyKey));
+        }
+    }
+
+    private static void sleepQuietly(long millis) {
+        try {
+            Thread.sleep(millis); // a parked virtual thread — waiting is cheap
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted while waiting for an in-flight idempotent request", e);
+        }
     }
 
     public List<CustomerBooking> bookingsForCustomer(long customerId) {

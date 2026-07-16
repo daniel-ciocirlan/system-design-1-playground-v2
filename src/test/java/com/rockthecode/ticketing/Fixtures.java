@@ -1,6 +1,8 @@
 package com.rockthecode.ticketing;
 
 import com.rockthecode.ticketing.auth.Passwords;
+import com.rockthecode.ticketing.auth.Tokens;
+import com.rockthecode.ticketing.repository.PartnerRepository;
 import org.jdbi.v3.core.Handle;
 import org.jdbi.v3.core.Jdbi;
 
@@ -20,10 +22,24 @@ public final class Fixtures {
 
     public static void truncateAll(Jdbi jdbi) {
         jdbi.useHandle(h -> h.execute("""
-                truncate payments, standing_tickets, booking_seats, bookings, customers,
-                         seats, sections, venue_seats, venue_rows, venue_sections, venues,
-                         pricing_tiers, events, organizers
+                truncate idempotency_keys, partners, payments, standing_tickets, booking_seats,
+                         bookings, customers, seats, sections, venue_seats, venue_rows,
+                         venue_sections, venues, pricing_tiers, events, organizers
                 restart identity cascade"""));
+    }
+
+    /** A partner with a service-account customer; returns the service customer id. */
+    public static long partner(Jdbi jdbi, String name, String token, String status) {
+        return jdbi.withHandle(h -> {
+            long customerId = h.createQuery(
+                            "insert into customers (email, full_name, password_hash) values (:email, :name, :hash) returning id")
+                    .bind("email", "service+" + name.toLowerCase() + "@test.com")
+                    .bind("name", name + " (service account)")
+                    .bind("hash", PASSWORD_HASH)
+                    .mapTo(Long.class).one();
+            new PartnerRepository().insert(h, name, Tokens.sha256Hex(token), status, customerId);
+            return customerId;
+        });
     }
 
     public static long customer(Jdbi jdbi, String email) {

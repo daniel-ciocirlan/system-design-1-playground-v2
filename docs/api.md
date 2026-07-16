@@ -24,9 +24,17 @@ infrastructure, not an API client.
 
 ## Authentication
 
-`POST /v1/auth/login` with `{email, password}` returns `{token, customer}`. Send the
-token as `Authorization: Bearer <token>` on endpoints marked **auth** below. Tokens
-are opaque; do not parse them.
+Two consumer types, one header:
+
+- **Customers** log in: `POST /v1/auth/login` with `{email, password}` returns
+  `{token, customer}`. The session token dies with the server process.
+- **Partners** hold a static token (`tk_live_…`) issued out of band. It never
+  expires on its own and is revoked server-side; a revoked token gets
+  `403 FORBIDDEN` (distinct from `401`: we know who you are, the answer is no).
+  A partner acts through its service account — bookings it creates belong to it.
+
+Either way: `Authorization: Bearer <token>` on endpoints marked **auth** below.
+Tokens are opaque; do not parse them. See `docs/security.md` for the threat model.
 
 ## Conventions
 
@@ -91,6 +99,34 @@ at least one of the two. `201` returns the confirmation with `bookingId`, `statu
 and `totalMinorUnits`. Losing a race for a seat is a `409`, a declined card is a
 `402` — both are expected outcomes, not errors; see the catalog.
 
+### Idempotency (strongly recommended for machine callers)
+
+Send an `Idempotency-Key` header (8–128 chars; a UUID per **intent**, not per
+request). The guarantee: **one key, at most one executed booking** —
+
+- Retrying the same key + same body returns the original response **byte-identical**,
+  marked with `Idempotency-Replayed: true`. Nothing is booked or charged again.
+- Concurrent duplicates wait for the original and receive its result; if the
+  original is still unresolved after a bound, they get `409
+  IDEMPOTENCY_KEY_IN_FLIGHT` — retry to collect the outcome.
+- Same key with a **different** body is a client bug: `422 IDEMPOTENCY_KEY_REUSE`.
+- Terminal failures that moved no money (a `409` conflict, a `402` decline) release
+  the key: retrying it is a fresh attempt.
+
+Without a key, a retry after a timeout can execute the intent twice — with a card
+charge each time. Machine callers that retry MUST send keys.
+
+```mermaid
+sequenceDiagram
+    participant P as Partner (timeout + retry)
+    participant A as API
+    P->>A: POST bookings, Idempotency-Key: K
+    Note over P: times out — outcome unknown
+    P->>A: POST bookings, Idempotency-Key: K (retry)
+    Note over A: K is claimed — wait for the original, don't re-execute
+    A-->>P: 201, the ORIGINAL response, Idempotency-Replayed: true
+```
+
 ## Errors
 
 Every non-2xx response has the same envelope:
@@ -114,12 +150,15 @@ status like the closest generic one).
 | `VALIDATION_FAILED` | 400 | malformed input: bad body, bad path/query param, malformed cursor, `offset` supplied |
 | `UNAUTHORIZED` | 401 | missing/invalid/expired bearer token on an auth endpoint |
 | `PAYMENT_DECLINED` | 402 | the gateway declined the charge; nothing was booked |
+| `FORBIDDEN` | 403 | the credential is recognized and the access is refused (e.g. a disabled partner) |
 | `NOT_FOUND` | 404 | no such resource, or no such route |
 | `UNVERSIONED_PATH` | 404 | you called a pre-versioning path; the message points at the `/v1` equivalent |
 | `EVENT_NOT_ON_SALE` | 409 | the event exists but is not currently selling |
 | `SEAT_ALREADY_SOLD` | 409 | another booking took one of the requested seats first; nothing was charged |
 | `STANDING_SOLD_OUT` | 409 | a standing section lacks the requested quantity; nothing was charged |
 | `BOOKING_CONFLICT` | 409 | another booking raced yours; nothing was charged — safe to retry |
+| `IDEMPOTENCY_KEY_IN_FLIGHT` | 409 | the original request with this key is still executing; retry to collect its result |
+| `IDEMPOTENCY_KEY_REUSE` | 422 | this key was already used for a different request; keys are per-intent |
 | `INTERNAL_ERROR` | 500 | unexpected server fault; report the `traceId` |
 | `PAYMENT_UNAVAILABLE` | 502 | payment gateway unreachable; the booking was not confirmed |
 | `SHUTTING_DOWN` | 503 | the instance is draining for shutdown; retry against the pool |

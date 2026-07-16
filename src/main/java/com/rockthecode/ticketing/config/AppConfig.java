@@ -25,12 +25,14 @@ public record AppConfig(
         String logLevel,
         String paymentBaseUrl,
         long paymentTimeoutMs,
-        String bookingIsolationLevel
+        String bookingIsolationLevel,
+        String idempotencyStore
 ) {
 
     private static final Set<String> LOG_LEVELS = Set.of("TRACE", "DEBUG", "INFO", "WARN", "ERROR");
     private static final Set<String> ISOLATION_LEVELS =
             Set.of("READ_COMMITTED", "REPEATABLE_READ", "SERIALIZABLE");
+    private static final Set<String> IDEMPOTENCY_STORES = Set.of("db", "memory");
 
     /** Reads and validates the config file. Any problem is fatal. */
     public static AppConfig load(Path path) {
@@ -92,12 +94,20 @@ public record AppConfig(
                     + ", got '" + bookingIsolationLevel + "'");
         }
 
+        // where "has this booking intent already run?" lives: db (durable, default)
+        // or memory (in-process)
+        String idempotencyStore = properties.getProperty("idempotency.store", "db").trim().toLowerCase();
+        if (!IDEMPOTENCY_STORES.contains(idempotencyStore)) {
+            errors.add("idempotency.store must be one of " + IDEMPOTENCY_STORES
+                    + ", got '" + idempotencyStore + "'");
+        }
+
         if (!errors.isEmpty()) {
             throw new InvalidConfigException(errors);
         }
         return new AppConfig(dbUrl, dbUser, dbPassword, dbPoolSize,
                 connectionTimeoutMs, validationTimeoutMs, httpPort, logLevel,
-                paymentBaseUrl, paymentTimeoutMs, bookingIsolationLevel);
+                paymentBaseUrl, paymentTimeoutMs, bookingIsolationLevel, idempotencyStore);
     }
 
     private static String required(Properties properties, String key, List<String> errors) {
@@ -140,6 +150,7 @@ public record AppConfig(
                 + ", dbValidationTimeoutMs=" + dbValidationTimeoutMs
                 + ", httpPort=" + httpPort + ", logLevel=" + logLevel
                 + ", paymentBaseUrl=" + paymentBaseUrl + ", paymentTimeoutMs=" + paymentTimeoutMs
-                + ", bookingIsolationLevel=" + bookingIsolationLevel;
+                + ", bookingIsolationLevel=" + bookingIsolationLevel
+                + ", idempotencyStore=" + idempotencyStore;
     }
 }

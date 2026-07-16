@@ -23,8 +23,8 @@ flowchart LR
     classDef done fill:#16a34a,stroke:#14532d,color:#f0fdf4
     classDef todo fill:#e2e8f0,stroke:#94a3b8,color:#334155
     classDef boss fill:#dc2626,stroke:#7f1d1d,color:#fef2f2
-    class S0,S1,S2,S3 done
-    class S4,S5,S6,S7,S9,S10,S11,S12 todo
+    class S0,S1,S2,S3,S4 done
+    class S5,S6,S7,S9,S10,S11,S12 todo
     class S8 boss
 ```
 
@@ -36,7 +36,8 @@ flowchart LR
 | **S1** | one venue's seat map edited per-event | two events at one venue **contradicted each other** (drifted copies of the same room) | geometry is one venue-owned template; the aggregate-as-lock duel: **13,629 vs 234 tps (58×)** |
 | **S2** | simultaneous crowd vs one seat / 3 standing tickets | **664 double-sold seats, $2,600 charged to phantom owners, 61% of "sales" phantoms** in 30s | **0 anomalies, 0 aborts, 0 added latency** — a unique index and one ordered lock, not SERIALIZABLE |
 | **S3** | rename one response field; paginate while the catalog changes | breakage shipped **silently** (`undefined` in the UI, load test green); offset walk lost/duplicated events **3/3 runs** | breakage caught pre-deploy (**exit 1, exact JSON path**); cursor walk **exact-once** under churn; contract enforced by build-breaking tests |
-| S4 | a timed-out checkout, retried | *two charges for one intent…* | *(next)* |
+| **S4** | a timed-out checkout, retried by a partner's client | partner saw **two timeouts** and believed nothing was booked; the DB held **2 CONFIRMED bookings + 2 charges, 497ms apart** — the customer paid **45,600 for a 22,800 intent** | same scenario: attempts 1–2 time out, attempt 3 collects **the original booking, byte-identical, exactly 1 charge**; a revoked partner is a 403, not a mystery |
+| S5 | kill the gateway under load | *seats stuck in limbo, holds that never expire…* | *(next)* |
 
 ## Say it in a design review
 
@@ -52,3 +53,6 @@ What each station leaves you able to argue — with the evidence to back it:
 - **S3:** "We'll ship it as expand/migrate/contract — build the new road, move the
   consumers, close the old one. And the contract isn't a wiki page; it fails the
   build when it drifts."
+- **S4:** "A timeout is not a failure — it's an unknown outcome. Any client that
+  retries needs an idempotency key, and the key must be claimed *inside* the same
+  transaction that executes the intent, or you've just moved the race."

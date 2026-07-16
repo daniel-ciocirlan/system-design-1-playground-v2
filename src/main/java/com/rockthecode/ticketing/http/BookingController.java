@@ -2,8 +2,7 @@ package com.rockthecode.ticketing.http;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.rockthecode.ticketing.auth.SessionStore;
-import com.rockthecode.ticketing.domain.BookingConfirmation;
+import com.rockthecode.ticketing.auth.BearerAuth;
 import com.rockthecode.ticketing.domain.StandingOrder;
 import com.rockthecode.ticketing.http.dto.BookingRequest;
 import com.rockthecode.ticketing.service.BookingService;
@@ -21,18 +20,19 @@ public final class BookingController {
 
     private static final int MAX_TICKETS_PER_BOOKING = 10;
     private final BookingService bookings;
-    private final SessionStore sessions;
+    private final BearerAuth auth;
     private final ObjectMapper objectMapper;
 
-    public BookingController(BookingService bookings, SessionStore sessions, ObjectMapper objectMapper) {
+    public BookingController(BookingService bookings, BearerAuth auth, ObjectMapper objectMapper) {
         this.bookings = bookings;
-        this.sessions = sessions;
+        this.auth = auth;
         this.objectMapper = objectMapper;
     }
 
     public void create(Context ctx) {
-        long customerId = sessions.requireCustomer(ctx);
+        long customerId = auth.requireCustomer(ctx);
         long eventId = Params.pathLong(ctx, "id");
+        String idempotencyKey = idempotencyKey(ctx);
         BookingRequest request = parseBody(ctx);
         validate(request);
         List<Long> seatIds = request.seatIds() == null ? List.of() : request.seatIds();
@@ -40,13 +40,34 @@ public final class BookingController {
                 : request.standing().stream()
                         .map(item -> new StandingOrder(item.sectionId(), item.quantity()))
                         .toList();
-        BookingConfirmation confirmation = bookings.book(customerId, eventId, seatIds, standing);
-        ctx.status(201).json(confirmation);
+        switch (bookings.book(customerId, eventId, seatIds, standing, idempotencyKey)) {
+            // fresh and replayed responses go out as the SAME stored bytes — the
+            // whole idempotency contract is "the retry cannot tell the difference"
+            case BookingService.BookingResult.Fresh fresh ->
+                    ctx.status(201).contentType("application/json").result(fresh.responseBody());
+            case BookingService.BookingResult.Replayed replayed -> ctx.status(replayed.statusCode())
+                    .contentType("application/json")
+                    .header("Idempotency-Replayed", "true")
+                    .result(replayed.responseBody());
+        }
     }
 
     public void myBookings(Context ctx) {
-        long customerId = sessions.requireCustomer(ctx);
+        long customerId = auth.requireCustomer(ctx);
         ctx.json(bookings.bookingsForCustomer(customerId));
+    }
+
+    private static String idempotencyKey(Context ctx) {
+        String key = ctx.header("Idempotency-Key");
+        if (key == null) {
+            return null;
+        }
+        key = key.trim();
+        if (key.length() < 8 || key.length() > 128) {
+            throw new ValidationException("Idempotency-Key",
+                    "must be 8..128 characters (a UUID is a fine choice)");
+        }
+        return key;
     }
 
     // why: we parse the body ourselves instead of using ctx.bodyAsClass so that a

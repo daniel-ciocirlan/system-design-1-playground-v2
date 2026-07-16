@@ -44,6 +44,20 @@ public final class PaymentSim {
 
         app.get("/health", ctx -> ctx.json(Map.of("status", "up")));
 
+        // Lab control panel: flip the knobs at runtime without restarting the
+        // container — the way a real gateway's test-mode dashboard would.
+        app.post("/admin/knobs", ctx -> {
+            JsonNode body = json.readTree(ctx.body());
+            if (body.hasNonNull("latencyMs")) {
+                this.latencyMs = body.get("latencyMs").asLong();
+            }
+            if (body.hasNonNull("declineRate")) {
+                this.declineRate = body.get("declineRate").asDouble();
+            }
+            log.info("knobs set: latencyMs={}, declineRate={}", this.latencyMs, this.declineRate);
+            ctx.json(Map.of("latencyMs", this.latencyMs, "declineRate", this.declineRate));
+        });
+
         app.post("/charge", ctx -> {
             JsonNode body = json.readTree(ctx.body());
             long amount = body.path("amountMinorUnits").asLong(-1);

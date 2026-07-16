@@ -120,9 +120,12 @@ path. Validation is fail-fast and reports **all** problems at once.
 | `payment.base-url` | no | `http://localhost:9090` | the payment gateway (payment-sim) |
 | `payment.timeout-ms` | no | `2000` | charge call timeout; on timeout the booking stays PENDING |
 | `db.booking-isolation-level` | no | `READ_COMMITTED` | isolation for the booking claim transaction (`REPEATABLE_READ`/`SERIALIZABLE` supported) |
+| `idempotency.store` | no | `db` | where "has this booking intent already run?" lives: `db` (durable) or `memory` (in-process) |
 
-payment-sim has its own knobs (env): `PAYMENT_LATENCY_MS` (default 100 — pinned and
-deterministic, a lab control) and `PAYMENT_DECLINE_RATE` (default 0.0).
+payment-sim has its own knobs: `PAYMENT_LATENCY_MS` (default 100 — pinned and
+deterministic, a lab control) and `PAYMENT_DECLINE_RATE` (default 0.0) as env, plus
+a runtime dial — `POST :9090/admin/knobs {"latencyMs": …, "declineRate": …}`
+(`labs/s4/slow_gateway.sh` wraps it).
 
 Seed against a different database: `./gradlew seed -PconfigFile=path/to/other.properties`.
 
@@ -155,7 +158,7 @@ equivalent.
 | GET | `/v1/events?limit=&cursor=` | — | cursor-paginated list: follow `nextCursor` until `null`; `offset` is rejected with a helpful 400 |
 | GET | `/v1/events/{id}` | — | detail + sections/tiers summary |
 | GET | `/v1/events/{id}/availability` | — | full seat map with statuses + standing capacity per section |
-| POST | `/v1/events/{id}/bookings` | ✓ | `{seatIds[], standing: [{sectionId, quantity}]}` — any mix → 201 CONFIRMED, 409 conflict, 402 declined, 502 gateway down |
+| POST | `/v1/events/{id}/bookings` | ✓ | `{seatIds[], standing: [{sectionId, quantity}]}` — any mix → 201 CONFIRMED, 409 conflict, 402 declined, 502 gateway down. Send an `Idempotency-Key` header to make retries safe: same key + same body replays the original response byte-identically (see docs/api.md) |
 | GET | `/v1/me/bookings` | ✓ | the customer's bookings with status |
 | GET | `/v1/organizers/{id}/events` | — | events per organizer |
 | GET | `/health`, `/ready` | — | liveness / readiness (unversioned: their consumer is the infrastructure) |
@@ -170,6 +173,12 @@ node labs/partner-sim/partner-sim.mjs   # PARTNER-SIM OK — N shape checks pass
 
 Seeded demo login: `ada@example.com` / `demo` (plus `customer1..199@example.com`, same
 password — k6 logs in as these).
+
+**Two consumer types, one `Authorization: Bearer` header:** customers hold session
+tokens from `/v1/auth/login`; partners hold static tokens (seeded demo:
+`tk_live_tickethub_c8f2a9d4e61b7305`, printed by `./gradlew seed`) stored as SHA-256
+hashes and revocable without a deploy. A revoked partner gets `403`, an unknown
+credential `401` — deliberately distinct. Threat model: [`docs/security.md`](docs/security.md).
 
 ## Dependencies beyond the pinned stack
 

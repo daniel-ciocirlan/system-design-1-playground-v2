@@ -3,6 +3,7 @@ package com.rockthecode.ticketing.http;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rockthecode.ticketing.auth.Passwords;
+import com.rockthecode.ticketing.auth.BearerAuth;
 import com.rockthecode.ticketing.auth.SessionStore;
 import com.rockthecode.ticketing.auth.UnauthorizedException;
 import com.rockthecode.ticketing.domain.Customer;
@@ -37,13 +38,15 @@ public final class AuthController {
     private final Jdbi jdbi;
     private final CustomerRepository customers;
     private final SessionStore sessions;
+    private final BearerAuth auth;
     private final ObjectMapper objectMapper;
 
     public AuthController(Jdbi jdbi, CustomerRepository customers, SessionStore sessions,
-                          ObjectMapper objectMapper) {
+                          BearerAuth auth, ObjectMapper objectMapper) {
         this.jdbi = jdbi;
         this.customers = customers;
         this.sessions = sessions;
+        this.auth = auth;
         this.objectMapper = objectMapper;
     }
 
@@ -73,7 +76,9 @@ public final class AuthController {
     }
 
     public void me(Context ctx) {
-        long customerId = sessions.requireCustomer(ctx);
+        // BearerAuth, not sessions directly: a partner token answers "who am I?"
+        // too — it resolves to the partner's service-account customer
+        long customerId = auth.requireCustomer(ctx);
         Customer customer = jdbi.withHandle(handle -> customers.findById(handle, customerId))
                 .orElseThrow(() -> new UnauthorizedException("unknown customer"));
         ctx.json(CustomerView.of(customer));
