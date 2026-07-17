@@ -13,13 +13,12 @@ exists, because the recording shows the failure first.
 
 | Item | State |
 |---|---|
-| Last completed milestone | **M6 (S6)** — observability: hand-rolled metrics core (`metrics/` — Histogram = bucket array w/ calibrated ladder {1..75,100,120,150,200,250..10000}ms, Metrics registry rendering Prometheus text 0.0.4, HttpMetrics = RED per matched-route-PATTERN w/ `unmatched` collapse, QueueGauges = DB-derived gauges refreshed on the SWEEPER'S tick never at scrape — /metrics reads memory only, survives drain, joined ops allowlists in App.isOpsPath + ApiV1ContractIT); pool gauges off Hikari MXBean; worker liveness gauges (`worker_last_run_age_seconds{worker}`); `webhook_deliveries_total{outcome}` + sweeper counters. Trace across the async boundary (V8 `outbox.correlation_id`): enqueue stamps MDC id, worker re-enters it in MDC + sends `X-Correlation-Id` header, sweeper stamps `sweep-<hex>` per pass, partner-sink logs/stores it, delivery success now logs a line. Compose profile `obs`: Prometheus :9092 (scrapes app 5s) + Grafana :3001 (anonymous admin, provisioned datasource + 12-panel dashboard: RED/saturation/async rows) — labs/obs/. labs/s6/: incident.sh + find_webhook.sh + README. NO new config keys, NO new Java deps. Captured live: before = 0 duration lines in logs + psql archaeology; bucket-ladder lie (first ladder read p95 242.5ms vs k6 116.4 — all 600 bookings in one 100→250 bucket; recalibrated → server p50 112.5 vs k6 111.8); incident = 436 pending/oldest 87s/deliveries flipped to retried while booking p95 116ms FLAT 0/6,328; 3AM drill 0.604s. Baseline 116.39ms (S5: 114.9 — overhead within noise). **61 tests green, gauntlet 13/13** (new: S6 vanished webhook). Recording plan `stations/s6.md` |
-| (prior) M5 | **M5 (S5)** — holds (V6: ACTIVE/CONFIRMED/RELEASED/EXPIRED lifecycle, `uq_hold_seats_seat`, seats gain HELD, guarded `markSold`, capacity counts sold+held on both paths; POST holds / POST holds/{id}/confirm / DELETE holds; confirm = row-locked vet → PENDING attach → charge → ATOMIC ownership transfer; decline keeps the hold; naturally idempotent via hold state; codes SEAT_ALREADY_HELD/HOLD_NOT_ACTIVE/CONFIRM_IN_FLIGHT, 18 total) + the second clock (`background/Sweeper`: hold expiry + reconciliation of stale PENDING bookings against payment-sim's new charge ledger `GET /charges/{ref}` — closes registry #4 AND #5; `background/OutboxWorker`) + transactional outbox webhooks (V7: row per event×webhook, INSERT..SELECT in ALL THREE settle sites, claim-with-lease FOR UPDATE SKIP LOCKED, HMAC-SHA256 signatures, exponential backoff → DEAD past budget; `labs/partner-sink` compose service with latency/fail knobs, NO app depends_on). 7 new config keys. Workers wired in CompositionRoot, STARTED only by main() — tests drive runOnce(). Breaks captured live: gateway@2s → booking p95 2.0s + 151 PENDING pinning 219 seats; inline webhook (TEMP code, in s5.md appendix only) → 2.99s bookings + 589ms availability (pool starvation) + rolled-back settles on sink death; outbox + same slow sink → 123.7ms; restart w/ backlog → 0 lost. **51 tests green, gauntlet 12/12.** Recording plan `stations/s5.md` |
-| Next milestone | **M7 (S7)** — not started |
-| Git | tags `s0`–`s5` exist (s5 = commit 3db6d73 on `master`); M6 work uncommitted — commit + tag `s6` as THREE commits (A = metrics core + /metrics, B = V8 trace across the async boundary, C = obs profile + labs/obs + labs/s6; see s6.md). No TEMP blocks this station; the bucket-ladder-lie demo is a revert exercise documented in s6.md §7 + student step 5 |
-| Compose stack | postgres + payment-sim (runtime `/admin/knobs` + charge-lookup ledger) + partner-sink (Node, HMAC-verifying webhook receiver w/ knobs, logs correlation ids) + app; profile `obs` adds prometheus (:9092) + grafana (:3001, provisioned dashboard); V8 catalog; background: sweeper 5s, outbox worker 500ms. Host quirk: 3000 squatted by a local node process → grafana published on 3001 |
-| Baseline numbers | S6 2m run: booking p95 116.39ms, availability 14.29ms, 0/8,429 failures — WITH full RED histograms on every request + 5s Prometheus scrapes (S5 was 114.9/13.3: overhead within noise). Earlier numbers preserved in each station's file |
-| Engagement layer | `SCOREBOARD.md` (road map w/ S8 boss + rows S0–S6 + design-review lines) and `labs/gauntlet/gauntlet.sh` (**13 weapons, verified 13/13 green**; S5 weapons take ~35s of waits, S6 weapon needs partner-sink healthy). Every future milestone: add weapon + scoreboard row + "Engagement beats" block in sN.md — see the standing checklist after the DoD below. Mermaid diagrams in README, docs/api.md, labs/s3, labs/s4, and s0–s4 recording plans |
+| Last completed milestone | **M7 (S7)** — change without downtime: enabling infra (nginx front door on :8080 — `nginx/nginx.conf` w/ ip_hash sticky sessions + retry policy argued line-by-line (error/http_503/non_idempotent ONLY; timeout+502 deliberately excluded — mid-work retries would re-execute money); `app` split into NAMED replicas app-blue/app-green, no published ports, YAML anchor; `deploy.sh` = build → per color: recreate → wait own /ready → `nginx -s reload` (upstream DNS resolves at config load) → twin; `k6/deploy.js` deploy-watch profile: browse+book+session, 401→re-login-retry w/ `forced_relogins` counter, http_req_failed threshold ZERO; prometheus scrapes replicas DIRECTLY (ip_hash would hide one); dashboard gauges max()-wrapped, pool gauges per-instance). The change: customers.full_name → first_name+last_name via V9 expand (nullable, additive) → labs/s7/backfill.sh (batched 5k FOR UPDATE SKIP LOCKED, idempotent) → reader swap → ROLLBACK REHEARSED → V10 contract (guard update + NOT NULL + drop; NOT VALID door documented in-file). Final code: Customer record firstName/lastName + derived fullName() — AuthController/API/partner-sim UNTOUCHED (contract outlived the schema). Commits B/C are intermediate states preserved in s7.md appendices B/C; naive SQL in appendix A (never in tree). Breaks captured live on 1M rows (224MB): naive one-txn migration = 10.913s ACCESS EXCLUSIVE, pool queued 73 deep, then mixed-version window `column "full_name" does not exist` → 715/6,641 failed (10.76%), login success 2%. Preferred cycle = 5 rolling deploys + 78s online backfill + rollback rehearsal under ONE continuous k6 window: 0 failed, booking p99 peak 227ms (budget 250), pool waiting 0 throughout. Rolling restart alone: 0/5,113 failed + forced_relogins=27 (registry #6 SURFACED — fix at S8). **61 tests green, gauntlet 14/14** (new: S7 live rewire). Recording plan `stations/s7.md` |
+| Next milestone | **M8 (S8)** — THE SPIKE (boss fight) — not started |
+| Git | tags `s0`–`s6` exist; M7 work uncommitted on `master` — commit + tag `s7` (FOUR commits per s7.md: A=infra, B=expand — appendix-B CustomerRepository state, C=reader swap — appendix C, D=contract+final; V10 file enters the tree ONLY in commit D). TEMP: naive SQL in s7.md appendix A only |
+| Compose stack | postgres + payment-sim + partner-sink + **nginx (:8080, the only front door) + app-blue + app-green (no published ports)**; profile `obs` adds prometheus (:9092, scrapes BOTH replicas directly) + grafana (:3001); V10 catalog (full_name GONE — first_name/last_name NOT NULL); both replicas run sweeper+outbox worker (SKIP LOCKED makes that safe); k6 service takes K6_SCRIPT env (baseline.js default / deploy.js). DB may carry 1M synthetic customers from labs/s7/inflate.sh (reset = down -v + seed + inflate). Host quirks: 3000 squatted → grafana 3001 |
+| Baseline numbers | S7 2m run THROUGH NGINX (2 replicas, 1M-row customers table): booking p95 117.64ms, availability 14.53ms, login 56ms, 0/8,428 failures (S6 direct-to-app was 116.39/14.29 — the front door costs ~1ms). Earlier numbers preserved in each station's file |
+| Engagement layer | `SCOREBOARD.md` (road map w/ S8 boss + rows S0–S7 + design-review lines) and `labs/gauntlet/gauntlet.sh` (**14 weapons**; S5 weapons ~35s of waits, S6 needs partner-sink healthy, S7 does a full rolling restart ~40s — do NOT run the gauntlet while a zero-failure k6 window is being recorded, its knob-twisting poisons the numbers). Every future milestone: add weapon + scoreboard row + "Engagement beats" block in sN.md — see the standing checklist after the DoD below. Mermaid diagrams in README, docs/api.md, labs/s3, labs/s4, and s0–s4 recording plans |
 
 **The project in one paragraph.** Event-ticketing backend for a system-design course:
 Java 21, Javalin 6, JDBI 3 + HikariCP, Flyway, PostgreSQL 16, Gradle (Kotlin DSL),
@@ -48,18 +47,20 @@ exceptions), `repository` (Event/Seat/Section/Booking/Organizer), `domain` (reco
 `config`, `bootstrap`, `ops` (health/ready, RequestTracker drain), `seed/SeedMain`.
 Migrations in `src/main/resources/db/migration/` (V1 schema, V2 venue templates,
 V3 booking integrity, V4 partners, V5 idempotency keys, V6 holds, V7 outbox+webhooks,
-V8 outbox correlation_id — never edit old ones, Flyway checksums). Packages:
+V8 outbox correlation_id, V9 customers split expand, V10 customers split contract
+— never edit old ones, Flyway checksums). Packages:
 `idempotency/`, `background/` (Sweeper + OutboxWorker — wired in CompositionRoot,
 started ONLY by main()), `auth/BearerAuth`+`Tokens`, `metrics/` (Histogram, Metrics,
 HttpMetrics, QueueGauges — hand-rolled, no Micrometer). Tests in `src/test/java/`
 (BookingFlowIT, ApiV1ContractIT, IdempotencyIT, PartnerAuthIT, HoldFlowIT,
 ReconciliationIT, OutboxIT, MetricsIT, MetricsTest, VenueTemplateIT, LastSeatRaceIT,
 AvailabilityRepositoryIT, ErrorCatalogContractTest + TestDatabase/TestPaymentSim/
-Fixtures — 61 tests, all green). Load: `k6/`. Labs: `labs/s1..s6`, `labs/obs`
+Fixtures — 61 tests, all green). Load: `k6/` (baseline.js + deploy.js). Infra: `nginx/nginx.conf`, `deploy.sh`
+(root). Labs: `labs/s1..s7` (s7: inflate.sh + backfill.sh), `labs/obs`
 (prometheus config + grafana provisioning + dashboard json), `labs/partner-sim`,
 `labs/partner-sink` (compose webhook receiver), `labs/gauntlet`.
 Docs: `README.md`, `docs/api.md` (18-code catalog, enforced), `docs/security.md`,
-`SCOREBOARD.md`, `stations/toc.md`, `stations/sN.md` (s0–s6 exist), this file.
+`SCOREBOARD.md`, `stations/toc.md`, `stations/sN.md` (s0–s7 exist), this file.
 Endpoint list and config-property table live in the README — trust them.
 
 **Commands.**
@@ -427,9 +428,24 @@ questions S5 made unanswerable.
 
 ---
 
-## M7 (S7) — Change without downtime
+## M7 (S7) — Change without downtime ✅ DONE (tag `s7` to be created — see status board)
 
-**Scope:** one real breaking schema change executed twice: naively (measured outage)
+Built and verified; decisions vs the original spec, documented in s7.md: NAMED
+replicas app-blue/app-green instead of --scale (stable DNS for nginx upstreams +
+prometheus targets; deploy.sh replaces them one at a time and reloads nginx to
+re-resolve); migrations stayed at boot (safe ONLY under expand/contract discipline
+— named on camera); V9/V10 instead of the spec's V7/V8 (numbering moved on);
+reader-swap keeps the API's fullName (derived on the Customer record) so
+AuthController/partner-sim/storefront are untouched; the customers table has no
+runtime writers, so dual-write protects the seed path and is argued for the
+general case (stated honestly in s7.md §4); rollback rehearsal executed live.
+Acceptance met: naive = 10.9s outage + 715 failed captured; preferred cycle =
+zero failed across 5 deploys + 78s/1M-row online backfill, booking p99 bounded
+at 227ms (<250 budget); rollback mid-cycle green; ITs updated to the contracted
+schema (61 green); expand-window dual-write state preserved as s7.md appendix B
+(commit B) rather than a permanent test — the final tree asserts the contract.
+
+**Scope (original):** one real breaking schema change executed twice: naively (measured outage)
 and expand-contract (zero dropped requests). Minimal multi-instance serving arrives
 here as enabling infra.
 

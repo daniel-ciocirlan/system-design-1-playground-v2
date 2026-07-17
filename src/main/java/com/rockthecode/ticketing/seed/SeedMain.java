@@ -265,14 +265,16 @@ public final class SeedMain {
      */
     private static List<Long> insertCustomers(Handle handle, Random rng) {
         PreparedBatch batch = handle.prepareBatch(
-                "insert into customers (email, full_name, password_hash) values (:email, :fullName, :hash)");
+                "insert into customers (email, first_name, last_name, password_hash) values (:email, :first, :last, :hash)");
         batch.bind("email", DEMO_EMAIL)
-                .bind("fullName", "Ada Lovelace")
+                .bind("first", "Ada")
+                .bind("last", "Lovelace")
                 .bind("hash", Passwords.hash(DEMO_PASSWORD))
                 .add();
         for (int i = 1; i < CUSTOMER_COUNT; i++) {
             batch.bind("email", "customer" + i + "@example.com")
-                    .bind("fullName", pick(rng, FIRST_NAMES) + " " + pick(rng, LAST_NAMES))
+                    .bind("first", pick(rng, FIRST_NAMES))
+                    .bind("last", pick(rng, LAST_NAMES))
                     .bind("hash", Passwords.hash(DEMO_PASSWORD))
                     .add();
         }
@@ -486,15 +488,17 @@ public final class SeedMain {
     /** Each partner acts through a service-account customer; only token HASHES are stored. */
     private static void insertPartners(Handle h) {
         long hubCustomer = h.createQuery(
-                        "insert into customers (email, full_name, password_hash) values (:e, :n, :p) returning id")
+                        "insert into customers (email, first_name, last_name, password_hash) values (:e, :f, :l, :p) returning id")
                 .bind("e", "service+tickethub@example.com")
-                .bind("n", "TicketHub (service account)")
+                .bind("f", "TicketHub")
+                .bind("l", "(service account)")
                 .bind("p", Passwords.hash(DEMO_PASSWORD))
                 .mapTo(Long.class).one();
         long retiredCustomer = h.createQuery(
-                        "insert into customers (email, full_name, password_hash) values (:e, :n, :p) returning id")
+                        "insert into customers (email, first_name, last_name, password_hash) values (:e, :f, :l, :p) returning id")
                 .bind("e", "service+retired@example.com")
-                .bind("n", "Retired Partner (service account)")
+                .bind("f", "Retired Partner")
+                .bind("l", "(service account)")
                 .bind("p", Passwords.hash(DEMO_PASSWORD))
                 .mapTo(Long.class).one();
         long hubId = new PartnerRepository().insert(h, "TicketHub", Tokens.sha256Hex(PARTNER_TOKEN),

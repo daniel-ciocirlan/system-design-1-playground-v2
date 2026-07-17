@@ -10,7 +10,7 @@ cd "$(dirname "$0")/../.."
 CID=${1:?usage: find_webhook.sh <correlation-id>}
 
 echo "== our side of the story (app logs):"
-docker compose logs app --no-log-prefix 2>/dev/null | grep -F "$CID" \
+docker compose logs app-blue app-green --no-log-prefix 2>/dev/null | grep -F "$CID" \
   | python3 -c 'import sys,json
 for line in sys.stdin:
     try: e=json.loads(line); print(e["@timestamp"][11:23], e["message"])

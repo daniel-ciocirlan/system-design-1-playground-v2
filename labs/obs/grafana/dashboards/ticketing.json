@@ -186,7 +186,8 @@
         "x": 0,
         "y": 9
       },
-      "panels": []
+      "panels": [],
+      "description": "Active pinned at max = every request queues behind a stranger's work. Per replica since S7 \u2014 each instance has its own pool."
     },
     {
       "id": 6,
@@ -232,7 +233,7 @@
             "uid": "prometheus"
           },
           "expr": "db_pool_connections{state=\"active\"}",
-          "legendFormat": "active",
+          "legendFormat": "active {{instance}}",
           "refId": "A"
         },
         {
@@ -241,7 +242,7 @@
             "uid": "prometheus"
           },
           "expr": "db_pool_connections{state=\"idle\"}",
-          "legendFormat": "idle",
+          "legendFormat": "idle {{instance}}",
           "refId": "B"
         },
         {
@@ -250,7 +251,7 @@
             "uid": "prometheus"
           },
           "expr": "db_pool_max_connections",
-          "legendFormat": "max (db.pool-size)",
+          "legendFormat": "max (db.pool-size) {{instance}}",
           "refId": "C"
         }
       ]
@@ -299,7 +300,7 @@
             "uid": "prometheus"
           },
           "expr": "db_pool_waiting_threads",
-          "legendFormat": "waiting",
+          "legendFormat": "waiting {{instance}}",
           "refId": "A"
         }
       ]
@@ -360,7 +361,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "outbox_pending",
+          "expr": "max(outbox_pending)",
           "legendFormat": "pending",
           "refId": "A"
         },
@@ -369,7 +370,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "outbox_dead",
+          "expr": "max(outbox_dead)",
           "legendFormat": "dead",
           "refId": "B"
         }
@@ -418,7 +419,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "outbox_oldest_pending_age_seconds",
+          "expr": "max(outbox_oldest_pending_age_seconds)",
           "legendFormat": "oldest pending",
           "refId": "A"
         }
@@ -516,7 +517,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "worker_last_run_age_seconds{worker=\"sweeper\"}",
+          "expr": "max by (worker) (worker_last_run_age_seconds{worker=\"sweeper\"})",
           "legendFormat": "sweeper last ran (s ago)",
           "refId": "A"
         },
@@ -525,7 +526,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "worker_last_run_age_seconds{worker=\"outbox\"}",
+          "expr": "max by (worker) (worker_last_run_age_seconds{worker=\"outbox\"})",
           "legendFormat": "outbox worker last ran (s ago)",
           "refId": "B"
         },
@@ -534,7 +535,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "holds_active",
+          "expr": "max(holds_active)",
           "legendFormat": "active holds",
           "refId": "C"
         },
@@ -543,7 +544,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "bookings_pending",
+          "expr": "max(bookings_pending)",
           "legendFormat": "PENDING bookings",
           "refId": "D"
         }

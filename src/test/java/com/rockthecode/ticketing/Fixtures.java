@@ -33,9 +33,9 @@ public final class Fixtures {
     public static long partner(Jdbi jdbi, String name, String token, String status) {
         return jdbi.withHandle(h -> {
             long customerId = h.createQuery(
-                            "insert into customers (email, full_name, password_hash) values (:email, :name, :hash) returning id")
+                            "insert into customers (email, first_name, last_name, password_hash) values (:email, :name, '(service account)', :hash) returning id")
                     .bind("email", "service+" + name.toLowerCase() + "@test.com")
-                    .bind("name", name + " (service account)")
+                    .bind("name", name)
                     .bind("hash", PASSWORD_HASH)
                     .mapTo(Long.class).one();
             new PartnerRepository().insert(h, name, Tokens.sha256Hex(token), status, customerId);
@@ -45,7 +45,7 @@ public final class Fixtures {
 
     public static long customer(Jdbi jdbi, String email) {
         return jdbi.withHandle(h -> h.createQuery(
-                        "insert into customers (email, full_name, password_hash) values (:email, 'Test Customer', :hash) returning id")
+                        "insert into customers (email, first_name, last_name, password_hash) values (:email, 'Test', 'Customer', :hash) returning id")
                 .bind("email", email)
                 .bind("hash", PASSWORD_HASH)
                 .mapTo(Long.class)

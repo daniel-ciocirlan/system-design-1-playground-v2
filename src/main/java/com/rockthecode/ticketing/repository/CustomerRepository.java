@@ -13,11 +13,12 @@ public final class CustomerRepository {
     private static final RowMapper<Customer> CUSTOMER_MAPPER = (rs, ctx) -> new Customer(
             rs.getLong("id"),
             rs.getString("email"),
-            rs.getString("full_name"),
+            rs.getString("first_name"),
+            rs.getString("last_name"),
             rs.getString("password_hash"),
             rs.getObject("created_at", OffsetDateTime.class).toInstant());
 
-    private static final String COLUMNS = "id, email, full_name, password_hash, created_at";
+    private static final String COLUMNS = "id, email, first_name, last_name, password_hash, created_at";
 
     public Optional<Customer> findByEmail(Handle handle, String email) {
         return handle.createQuery("select " + COLUMNS + " from customers where email = :email")
@@ -33,14 +34,16 @@ public final class CustomerRepository {
                 .findOne();
     }
 
-    public long insert(Handle handle, String email, String fullName, String passwordHash) {
+    public long insert(Handle handle, String email, String firstName, String lastName,
+                       String passwordHash) {
         return handle.createQuery("""
-                        insert into customers (email, full_name, password_hash)
-                        values (:email, :fullName, :passwordHash)
+                        insert into customers (email, first_name, last_name, password_hash)
+                        values (:email, :firstName, :lastName, :passwordHash)
                         returning id
                         """)
                 .bind("email", email)
-                .bind("fullName", fullName)
+                .bind("firstName", firstName)
+                .bind("lastName", lastName)
                 .bind("passwordHash", passwordHash)
                 .mapTo(Long.class)
                 .one();

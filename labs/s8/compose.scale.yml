@@ -1,0 +1,21 @@
+# The scale-out arena (S8): six more replicas + an nginx that knows all eight.
+# Deliberately a LAB overlay, not the default topology — the course's steady
+# state is two replicas; this file exists to measure what more of them buys.
+#
+#   docker compose -f docker-compose.yml -f labs/s8/compose.scale.yml up -d
+#   ./labs/s8/curve.sh          # throughput/p99 at 1 -> 2 -> 4 replicas
+#   ./labs/s8/pool_math.sh      # replicas x pool vs max_connections, the hard way
+services:
+  # note: extends/volume paths resolve against the PROJECT directory (the repo
+  # root, where the first -f file lives), not against this file
+  app-3: &scale
+    extends: { file: docker-compose.yml, service: app-blue }
+  app-4: *scale
+  app-5: *scale
+  app-6: *scale
+  app-7: *scale
+  app-8: *scale
+
+  nginx:
+    volumes:
+      - ./labs/s8/nginx-scale.conf:/etc/nginx/nginx.conf:ro

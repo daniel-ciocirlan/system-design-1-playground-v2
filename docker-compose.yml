@@ -45,10 +45,12 @@ services:
     ports:
       - "9091:9091"
 
-  app:
+  # --- the app, twice (S7): two named replicas behind nginx -------------------
+  # Named services (not --scale) on purpose: nginx and Prometheus address each
+  # replica by a stable DNS name, and deploy.sh replaces them one at a time.
+  # Neither publishes a host port — the ONLY way in is the front door.
+  app-blue: &app
     build: .
-    ports:
-      - "8080:8080"
     # config is a file, not env vars: the docker-flavored properties are mounted
     # over the app's default config path.
     volumes:
@@ -68,6 +70,21 @@ services:
       start_period: 15s
     # give SIGTERM time to drain in-flight requests before compose sends SIGKILL
     stop_grace_period: 15s
+
+  app-green: *app
+
+  # the front door: localhost:8080 is nginx from S7 on; the replicas live behind it
+  nginx:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "8080:8080"
+    depends_on:
+      app-blue:
+        condition: service_healthy
+      app-green:
+        condition: service_healthy
 
   # --- observability (profile "obs": docker compose --profile obs up -d) --------
   # New infrastructure enters through compose, visibly: Prometheus PULLS /metrics
@@ -102,12 +119,12 @@ services:
     volumes:
       - ./k6:/scripts:ro
     environment:
-      BASE_URL: http://app:8080
+      BASE_URL: http://nginx:8080
       DURATION: ${K6_DURATION:-2m}
-    command: run /scripts/baseline.js
+    command: run /scripts/${K6_SCRIPT:-baseline.js}
     depends_on:
-      app:
-        condition: service_healthy
+      nginx:
+        condition: service_started
 
 volumes:
   pgdata:

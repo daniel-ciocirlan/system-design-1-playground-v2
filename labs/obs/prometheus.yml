@@ -5,8 +5,10 @@ global:
   scrape_interval: 5s
   evaluation_interval: 5s
 
+# Each replica is scraped DIRECTLY, not through nginx: ip_hash would pin every
+# scrape to one backend and the other replica would be invisible.
 scrape_configs:
   - job_name: ticketing
     metrics_path: /metrics
     static_configs:
-      - targets: ["app:8080"]
+      - targets: ["app-blue:8080", "app-green:8080"]

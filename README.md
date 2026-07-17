@@ -19,7 +19,7 @@ own container.
 ## Run it
 
 ```bash
-docker compose up --build -d     # postgres + payment-sim + partner-sink + app
+docker compose up --build -d     # postgres + payment-sim + partner-sink + nginx + app-blue/app-green
 ./gradlew seed                   # deterministic catalog: 50 events, ~62k seats + standing, 200 customers, partial sales
 open http://localhost:8080          # demo storefront (log in: ada@example.com / demo)
 curl localhost:8080/v1/events | jq  # or browse the API directly
@@ -98,13 +98,38 @@ Covers the booking path end-to-end over HTTP (seats become SOLD, booking rows ex
 
 ```mermaid
 flowchart TD
-    C["clients: storefront · partner integrations · k6"] -->|HTTP| H["http/*Controller<br/>parse, validate, serialize — no business logic"]
-    H --> S["service/*Service<br/>business rules — OWNS transaction boundaries"]
+    C["clients: storefront · partner integrations · k6"] -->|HTTP :8080| N["nginx — the front door<br/>ip_hash (sticky) + argued retry policy"]
+    N --> H1["app-blue"]
+    N --> H2["app-green"]
+    H1 --> S["service/*Service<br/>business rules — OWNS transaction boundaries"]
+    H2 --> S
     S --> R["repository/*<br/>hand-written SQL against a Handle it is GIVEN"]
-    R --> P[("PostgreSQL 16<br/>Flyway migrations, HikariCP pool")]
+    R --> P[("PostgreSQL 16<br/>Flyway migrations, HikariCP pool per replica")]
     S -->|"charge (synchronous, no txn held)"| G["payment-sim<br/>fake gateway, pinned 100ms"]
-    M["Prometheus + Grafana<br/>(profile obs)"] -.->|"pull /metrics every 5s"| H
+    M["Prometheus + Grafana<br/>(profile obs)"] -.->|"pull /metrics every 5s, per replica"| H1
+    M -.-> H2
 ```
+
+**Two replicas, one front door (since S7):** `app-blue` and `app-green` are named
+services (stable DNS for nginx and Prometheus); neither publishes a port — all
+traffic enters through nginx on :8080. Sticky sessions (`ip_hash`) are
+load-bearing: sessions live in each replica's memory. nginx's retry policy is
+argued line-by-line in [`nginx/nginx.conf`](nginx/nginx.conf) — it retries only
+the provably-safe cases (connection never made; the drain guard's pre-work 503)
+and deliberately not timeouts or 502s, which can arrive mid-charge.
+
+**Deploys:** `./deploy.sh` is a health-gated rolling replace — build, then per
+replica: recreate → wait for its own `/ready` → `nginx -s reload` (re-resolve the
+new container IP) → next. Watch one under load:
+
+```bash
+K6_SCRIPT=deploy.js docker compose --profile load run --rm k6   # in one terminal
+./deploy.sh                                                     # in another; zero failed requests
+```
+
+Schema changes follow the expand→migrate→contract discipline (see V9/V10 and
+`labs/s7/`): structure in migrations, data in `labs/s7/backfill.sh`-style online
+batches, the contract shipped last and alone.
 
 Everything is wired by hand in `bootstrap/CompositionRoot.java` — construction order
 *is* the dependency graph: config → pool → migrations → JDBI → repositories → services
