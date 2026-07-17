@@ -13,12 +13,13 @@ exists, because the recording shows the failure first.
 
 | Item | State |
 |---|---|
-| Last completed milestone | **M7 (S7)** — change without downtime: enabling infra (nginx front door on :8080 — `nginx/nginx.conf` w/ ip_hash sticky sessions + retry policy argued line-by-line (error/http_503/non_idempotent ONLY; timeout+502 deliberately excluded — mid-work retries would re-execute money); `app` split into NAMED replicas app-blue/app-green, no published ports, YAML anchor; `deploy.sh` = build → per color: recreate → wait own /ready → `nginx -s reload` (upstream DNS resolves at config load) → twin; `k6/deploy.js` deploy-watch profile: browse+book+session, 401→re-login-retry w/ `forced_relogins` counter, http_req_failed threshold ZERO; prometheus scrapes replicas DIRECTLY (ip_hash would hide one); dashboard gauges max()-wrapped, pool gauges per-instance). The change: customers.full_name → first_name+last_name via V9 expand (nullable, additive) → labs/s7/backfill.sh (batched 5k FOR UPDATE SKIP LOCKED, idempotent) → reader swap → ROLLBACK REHEARSED → V10 contract (guard update + NOT NULL + drop; NOT VALID door documented in-file). Final code: Customer record firstName/lastName + derived fullName() — AuthController/API/partner-sim UNTOUCHED (contract outlived the schema). Commits B/C are intermediate states preserved in s7.md appendices B/C; naive SQL in appendix A (never in tree). Breaks captured live on 1M rows (224MB): naive one-txn migration = 10.913s ACCESS EXCLUSIVE, pool queued 73 deep, then mixed-version window `column "full_name" does not exist` → 715/6,641 failed (10.76%), login success 2%. Preferred cycle = 5 rolling deploys + 78s online backfill + rollback rehearsal under ONE continuous k6 window: 0 failed, booking p99 peak 227ms (budget 250), pool waiting 0 throughout. Rolling restart alone: 0/5,113 failed + forced_relogins=27 (registry #6 SURFACED — fix at S8). **61 tests green, gauntlet 14/14** (new: S7 live rewire). Recording plan `stations/s7.md` |
-| Next milestone | **M8 (S8)** — THE SPIKE (boss fight) — not started |
-| Git | tags `s0`–`s6` exist; M7 work uncommitted on `master` — commit + tag `s7` (FOUR commits per s7.md: A=infra, B=expand — appendix-B CustomerRepository state, C=reader swap — appendix C, D=contract+final; V10 file enters the tree ONLY in commit D). TEMP: naive SQL in s7.md appendix A only |
+| Last completed milestone | **M8 (S8)** — THE BOSS FIGHT, survived. Detonations (captured live on tag-s7 code + TEMP configs in s8.md appendix): #7 sessions x round-robin = 1 login/20 reqs -> 10x200/10x401 EXACTLY, relogin churn 2.8/s while http_req_failed 0.00%; #9 memory idempotency x replicas = S4 retry storm drew blood (one intent -> 2 CONFIRMED bookings, 2 charges of 28,600). Fixes: V11 sessions table (SHA-256 at rest, 30d TTL, expiry at lookup, swept by Sweeper — SessionStore rewritten DB-backed w/ SAME api; SessionRepository) -> rolling restart forced_relogins=0 (S7: 27), any replica serves anyone -> ip_hash REMOVED from nginx.conf for good; InMemoryIdempotencyStore + idempotency.store flag DELETED (AppConfig shrank — positional ripple hit LastSeatRaceIT/TestDatabase); cross-instance replay IT replaces the single-instance one. THE GAUNTLET DREW REAL BLOOD: two sweepers (one per replica) raced reconcileOne on the same PENDING booking -> payments=2 — fixed with BookingRepository.findByIdForUpdate (row lock in reconcile txn) + V12 partial unique index on payments(booking_id) WHERE SUCCEEDED (w/ V3-style dedupe guard) + twoReconcilersRacing IT; rematch 15/15. Arena: labs/s8/ (drop_event.sh = THE DROP 1,735+800=2,535 tickets, retires old drops by RENAME not delete — FK; compose.scale.yml extends app-blue to app-3..8 — paths resolve vs PROJECT dir; nginx-scale.conf 8 upstreams fail_timeout=300s tries=0; curve.sh DESCENDING 4->2->1 — stopped containers lose Docker DNS and nginx refuses to boot on unresolvable upstreams, restore uses BASE compose; pool_math.sh; README) + k6/onsale.js (SPIKE_RPS/MAX_VUS/LOGIN_POOL passed through compose env — unlisted knobs silently default!). proxy_connect_timeout 2s added to BOTH nginx configs (just-stopped replicas blackhole SYNs; default 60s froze k6 setup). Curve recorded: @150 flat 1/2/4 (~166/s, demand-limited); 1@500 4.64% failed/5,086 dropped vs 2@500 0.00%/10; 4@800 375/s WORSE than 2@800 674/s (shared-substrate contention; 8-core host caveat stated); booked=2,535 EXACT in every run, 0 double-sells ever. Brownout: gateway 2000ms==payment.timeout-ms mid-drop -> 2,535x502 -> ALL reconciled CONFIRMED + payments backfilled by sweepers. Pool math: 8x16 vs max_connections=100 (now explicit in compose) -> pools lottery 13,12,10,13,16,13,14,9=100, psql LOCKED OUT, 150 refusals; 8x10=80 fine. **66 tests green, gauntlet 15/15.** Registry: #6 ✓ #7 ✓ #9 ✓ struck, #8 burned-as-priced-debt — REGISTRY CLEAN, S9-S12 face physics not plants. Recording plan `stations/s8.md` (4 commits: A=arena, B=sessions, C=prune store, D=V12 race fix+docs) |
+| (prior) M7 | **M7 (S7)** — change without downtime: enabling infra (nginx front door on :8080 — `nginx/nginx.conf` w/ ip_hash sticky sessions + retry policy argued line-by-line (error/http_503/non_idempotent ONLY; timeout+502 deliberately excluded — mid-work retries would re-execute money); `app` split into NAMED replicas app-blue/app-green, no published ports, YAML anchor; `deploy.sh` = build → per color: recreate → wait own /ready → `nginx -s reload` (upstream DNS resolves at config load) → twin; `k6/deploy.js` deploy-watch profile: browse+book+session, 401→re-login-retry w/ `forced_relogins` counter, http_req_failed threshold ZERO; prometheus scrapes replicas DIRECTLY (ip_hash would hide one); dashboard gauges max()-wrapped, pool gauges per-instance). The change: customers.full_name → first_name+last_name via V9 expand (nullable, additive) → labs/s7/backfill.sh (batched 5k FOR UPDATE SKIP LOCKED, idempotent) → reader swap → ROLLBACK REHEARSED → V10 contract (guard update + NOT NULL + drop; NOT VALID door documented in-file). Final code: Customer record firstName/lastName + derived fullName() — AuthController/API/partner-sim UNTOUCHED (contract outlived the schema). Commits B/C are intermediate states preserved in s7.md appendices B/C; naive SQL in appendix A (never in tree). Breaks captured live on 1M rows (224MB): naive one-txn migration = 10.913s ACCESS EXCLUSIVE, pool queued 73 deep, then mixed-version window `column "full_name" does not exist` → 715/6,641 failed (10.76%), login success 2%. Preferred cycle = 5 rolling deploys + 78s online backfill + rollback rehearsal under ONE continuous k6 window: 0 failed, booking p99 peak 227ms (budget 250), pool waiting 0 throughout. Rolling restart alone: 0/5,113 failed + forced_relogins=27 (registry #6 SURFACED — fix at S8). **61 tests green, gauntlet 14/14** (new: S7 live rewire). Recording plan `stations/s7.md` |
+| Next milestone | **M9 (S9)** — read pressure (replica + RYW) — not started |
+| Git | user commits/tags; as of M8 build: s6 committed (observed), s7+s8 work on `master` — tag `s7` (four commits per s7.md; V10 enters tree only in commit D) then `s8` (four commits per s8.md). TEMP artifacts live only in s7.md/s8.md appendices |
 | Compose stack | postgres + payment-sim + partner-sink + **nginx (:8080, the only front door) + app-blue + app-green (no published ports)**; profile `obs` adds prometheus (:9092, scrapes BOTH replicas directly) + grafana (:3001); V10 catalog (full_name GONE — first_name/last_name NOT NULL); both replicas run sweeper+outbox worker (SKIP LOCKED makes that safe); k6 service takes K6_SCRIPT env (baseline.js default / deploy.js). DB may carry 1M synthetic customers from labs/s7/inflate.sh (reset = down -v + seed + inflate). Host quirks: 3000 squatted → grafana 3001 |
-| Baseline numbers | S7 2m run THROUGH NGINX (2 replicas, 1M-row customers table): booking p95 117.64ms, availability 14.53ms, login 56ms, 0/8,428 failures (S6 direct-to-app was 116.39/14.29 — the front door costs ~1ms). Earlier numbers preserved in each station's file |
-| Engagement layer | `SCOREBOARD.md` (road map w/ S8 boss + rows S0–S7 + design-review lines) and `labs/gauntlet/gauntlet.sh` (**14 weapons**; S5 weapons ~35s of waits, S6 needs partner-sink healthy, S7 does a full rolling restart ~40s — do NOT run the gauntlet while a zero-failure k6 window is being recorded, its knob-twisting poisons the numbers). Every future milestone: add weapon + scoreboard row + "Engagement beats" block in sN.md — see the standing checklist after the DoD below. Mermaid diagrams in README, docs/api.md, labs/s3, labs/s4, and s0–s4 recording plans |
+| Baseline numbers | S8 2m run (2 replicas, DB sessions, round-robin nginx): booking p95 119.1ms, availability 16.9ms, login 57.4ms, 0/8,444 (S7 was 117.6 — the per-request session lookup costs ~1.5ms). Earlier numbers preserved in each station's file |
+| Engagement layer | `SCOREBOARD.md` (road map w/ S8 boss + rows S0–S7 + design-review lines) and `labs/gauntlet/gauntlet.sh` (**15 weapons, verified 15/15**; S5 ~35s waits, S7 rolling restart ~40s, S8 stampede needs labs/s8; do NOT run it mid-deploy — a fresh replica lacks metric series — nor during a zero-failure k6 window). Every future milestone: add weapon + scoreboard row + "Engagement beats" block in sN.md — see the standing checklist after the DoD below. Mermaid diagrams in README, docs/api.md, labs/s3, labs/s4, and s0–s4 recording plans |
 
 **The project in one paragraph.** Event-ticketing backend for a system-design course:
 Java 21, Javalin 6, JDBI 3 + HikariCP, Flyway, PostgreSQL 16, Gradle (Kotlin DSL),
@@ -29,7 +30,7 @@ services → controllers). **Transactions are owned by the service layer**; repo
 take a `Handle` and only run SQL — never break this. Config comes from a properties
 file (`config/application.properties` by default, path as first program arg; compose
 mounts `config/docker.properties` over that path), NOT env vars. Customers log in
-(PBKDF2 + in-memory sessions), checkout charges the `payment-sim` gateway (a Gradle
+(PBKDF2 + DB-backed sessions since S8 — V11, hashed at rest), checkout charges the `payment-sim` gateway (a Gradle
 subproject + compose container; pinned 100ms latency, decline knob) in a naive
 three-step flow: txn1 claim + PENDING → sync charge → txn2 CONFIRMED/FAILED. A demo
 storefront (static page in `src/main/resources/public/`, no build step) serves at `/`.
@@ -47,20 +48,20 @@ exceptions), `repository` (Event/Seat/Section/Booking/Organizer), `domain` (reco
 `config`, `bootstrap`, `ops` (health/ready, RequestTracker drain), `seed/SeedMain`.
 Migrations in `src/main/resources/db/migration/` (V1 schema, V2 venue templates,
 V3 booking integrity, V4 partners, V5 idempotency keys, V6 holds, V7 outbox+webhooks,
-V8 outbox correlation_id, V9 customers split expand, V10 customers split contract
-— never edit old ones, Flyway checksums). Packages:
+V8 outbox correlation_id, V9 customers split expand, V10 customers split contract,
+V11 sessions, V12 payment integrity — never edit old ones, Flyway checksums). Packages:
 `idempotency/`, `background/` (Sweeper + OutboxWorker — wired in CompositionRoot,
 started ONLY by main()), `auth/BearerAuth`+`Tokens`, `metrics/` (Histogram, Metrics,
 HttpMetrics, QueueGauges — hand-rolled, no Micrometer). Tests in `src/test/java/`
 (BookingFlowIT, ApiV1ContractIT, IdempotencyIT, PartnerAuthIT, HoldFlowIT,
 ReconciliationIT, OutboxIT, MetricsIT, MetricsTest, VenueTemplateIT, LastSeatRaceIT,
 AvailabilityRepositoryIT, ErrorCatalogContractTest + TestDatabase/TestPaymentSim/
-Fixtures — 61 tests, all green). Load: `k6/` (baseline.js + deploy.js). Infra: `nginx/nginx.conf`, `deploy.sh`
-(root). Labs: `labs/s1..s7` (s7: inflate.sh + backfill.sh), `labs/obs`
+Fixtures — 61 tests, all green). Load: `k6/` (baseline.js + deploy.js + onsale.js). Infra: `nginx/nginx.conf`, `deploy.sh`
+(root). Labs: `labs/s1..s8` (s7: inflate/backfill; s8: drop_event/curve/pool_math/compose.scale), `labs/obs`
 (prometheus config + grafana provisioning + dashboard json), `labs/partner-sim`,
 `labs/partner-sink` (compose webhook receiver), `labs/gauntlet`.
 Docs: `README.md`, `docs/api.md` (18-code catalog, enforced), `docs/security.md`,
-`SCOREBOARD.md`, `stations/toc.md`, `stations/sN.md` (s0–s7 exist), this file.
+`SCOREBOARD.md`, `stations/toc.md`, `stations/sN.md` (s0–s8 exist), this file.
 Endpoint list and config-property table live in the README — trust them.
 
 **Commands.**
@@ -480,9 +481,24 @@ here as enabling infra.
 
 ---
 
-## M8 (S8) — Saturation
+## M8 (S8) — Saturation ✅ DONE (tag `s8` to be created — see status board)
 
-**Scope:** hot-event on-sale traffic; horizontal scaling until it stops helping;
+Built and verified; decisions vs the original spec, documented in s8.md: sessions
+externalized to the DATABASE not Redis (framework-free rule; Redis arrives at S10
+with the cache); scaling curve capped at 1/2/4 honest rungs (8-core host — the
+8-replica fleet exists for pool_math, which needs no CPU headroom) PLUS two
+saturation pairs (1v2@500, 2v4@800) that show all three regimes; the pool-math
+break is NOT a boot failure (Hikari fills lazily) — it's a silent lottery + the
+operator locked out of psql, captured as such; registry #8 priced-not-fixed
+(async checkout named as door); UNPLANNED: the gauntlet caught a real scale-out
+bug (two reconcilers double-paying one booking) -> row lock + V12 + IT — keep
+this in the recording, it is the best scene of the station. Acceptance met:
+scaling table with plateau + attribution; memory-store demo (2 bookings before,
+deleted after, flag pruned for good); pool collision reproduced (lottery form) +
+resolved with the documented inequality; statelessness-required shown (1 login ->
+10x401 before, 0 relogins after).
+
+**Scope (original):** hot-event on-sale traffic; horizontal scaling until it stops helping;
 collect the M4 in-memory debt; hit the pool-math wall.
 
 **Work:**

@@ -11,8 +11,8 @@ unexplained absence reads as an oversight; these are decisions.
 | Credential | email + password | static bearer token (`tk_live_…`) |
 | At rest | **PBKDF2**, 100k iterations, per-user salt | **SHA-256** of the token |
 | Why that hash | passwords are low-entropy; the hash must be *slow* to brute-force | tokens are 256-bit random; slow hashing adds cost, not safety |
-| Lifetime | in-memory session, dies with the process | until the row is deleted or `status` flips |
-| Revocation | restart (crude — a known limitation) | `update partners set status='DISABLED'` — takes effect on the next request, no deploy |
+| Lifetime | DB session row, 30-day TTL (expiry enforced at lookup, rows swept) | until the row is deleted or `status` flips |
+| Revocation | `delete from sessions where customer_id = …` — next request 401s, no deploy | `update partners set status='DISABLED'` — takes effect on the next request, no deploy |
 | Identity downstream | customer id | the partner's service-account customer id |
 
 ## What we do
@@ -34,8 +34,9 @@ unexplained absence reads as an oversight; these are decisions.
 
 ## What we defer, and to where
 
-- [ ] **TLS** — assumed terminated upstream (a load balancer arrives at S8; until
-  then, lab traffic is localhost).
+- [ ] **TLS** — assumed terminated upstream. The load balancer exists (nginx, since
+  S7) but the lab speaks plaintext on localhost; terminating TLS there is config,
+  not architecture, and stays deferred.
 - [ ] **Rate limiting / lockout** — a wrong token today costs us one indexed SELECT;
   a determined guesser is S8's load-shedding conversation. Token entropy (256 bits)
   makes online guessing impractical regardless.
@@ -44,8 +45,9 @@ unexplained absence reads as an oversight; these are decisions.
   before it's needed.
 - [ ] **Token rotation ceremony** — supported mechanically (insert new row, delete
   old), but no overlapping-validity workflow or expiry. Documented, not built.
-- [ ] **Session hardening** — customer sessions have no expiry, no refresh, and live
-  in process memory. This is a *planted* course debt with its own stations; do not
-  fix it here.
+- [x] **Sessions hashed at rest with expiry** (since S8) — session tokens follow the
+  partner-token rule: SHA-256 in the `sessions` table, 30-day TTL enforced at lookup,
+  expired rows swept. A stolen backup yields no usable session. Still deferred:
+  refresh/sliding expiry and a logout endpoint (delete-by-hash is one statement away).
 - [ ] **Secrets management** — the demo seed prints fixed tokens for reproducibility.
   Real provisioning generates them and shows them once.

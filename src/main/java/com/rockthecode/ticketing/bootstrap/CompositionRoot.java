@@ -11,7 +11,6 @@ import com.rockthecode.ticketing.auth.SessionStore;
 import com.rockthecode.ticketing.config.AppConfig;
 import com.rockthecode.ticketing.idempotency.DbIdempotencyStore;
 import com.rockthecode.ticketing.idempotency.IdempotencyStore;
-import com.rockthecode.ticketing.idempotency.InMemoryIdempotencyStore;
 import com.rockthecode.ticketing.metrics.Metrics;
 import com.rockthecode.ticketing.metrics.QueueGauges;
 import com.rockthecode.ticketing.http.AuthController;
@@ -31,6 +30,7 @@ import com.rockthecode.ticketing.repository.OutboxRepository;
 import com.rockthecode.ticketing.repository.PartnerRepository;
 import com.rockthecode.ticketing.repository.PaymentRepository;
 import com.rockthecode.ticketing.repository.SeatRepository;
+import com.rockthecode.ticketing.repository.SessionRepository;
 import com.rockthecode.ticketing.repository.SectionRepository;
 import com.rockthecode.ticketing.service.BookingService;
 import com.rockthecode.ticketing.service.EventService;
@@ -81,7 +81,6 @@ public final class CompositionRoot implements AutoCloseable {
         Metrics metrics = createMetrics(dataSource, config);
         ObjectMapper objectMapper = createObjectMapper();
         RequestTracker requestTracker = new RequestTracker();
-        SessionStore sessionStore = new SessionStore();
         PaymentGateway paymentGateway =
                 new PaymentGateway(config.paymentBaseUrl(), config.paymentTimeoutMs(), objectMapper);
 
@@ -96,12 +95,14 @@ public final class CompositionRoot implements AutoCloseable {
         PartnerRepository partnerRepository = new PartnerRepository();
         HoldRepository holdRepository = new HoldRepository();
         OutboxRepository outboxRepository = new OutboxRepository();
+        SessionRepository sessionRepository = new SessionRepository();
 
+        // sessions live behind the app tier (V11) — any replica serves any customer,
+        // and a deploy no longer logs anyone out
+        SessionStore sessionStore = new SessionStore(jdbi, sessionRepository);
         // one Authorization header, two auth models: sessions for humans, tokens for partners
         BearerAuth bearerAuth = new BearerAuth(sessionStore, jdbi, partnerRepository);
-        IdempotencyStore idempotencyStore = "memory".equals(config.idempotencyStore())
-                ? new InMemoryIdempotencyStore()
-                : new DbIdempotencyStore();
+        IdempotencyStore idempotencyStore = new DbIdempotencyStore();
 
         // --- services (own the transaction boundaries) ---
         EventService eventService =
@@ -123,7 +124,7 @@ public final class CompositionRoot implements AutoCloseable {
         // --- the second clock: background work, built where you can see it ---
         QueueGauges queueGauges = new QueueGauges(jdbi, outboxRepository, holdRepository,
                 bookingRepository, metrics);
-        Sweeper sweeper = new Sweeper(holdService, bookingService, metrics, queueGauges,
+        Sweeper sweeper = new Sweeper(holdService, bookingService, sessionStore, metrics, queueGauges,
                 config.sweeperIntervalMs(), config.sweeperReconcileAfterMs(), config.sweeperBatchSize());
         OutboxWorker outboxWorker = new OutboxWorker(webhookDelivery, metrics, config.outboxPollIntervalMs());
 

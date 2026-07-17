@@ -10,9 +10,11 @@ forever. This page is the running score: replicate every number on your own mach
 
 ## The road (and the boss fight)
 
-Everything before S8 is armor-forging. **S8 is the boss:** one event goes on sale at
-10:00 and everyone arrives in the same minute. The system cannot survive it yet —
-each station removes one of the reasons why.
+Everything before S8 was armor-forging — and at S8 the boss came. One event, the
+whole crowd in minute one. **The armor held:** 2,535 tickets sold exactly once in
+every run, through session detonations, a double-charge relapse, a reconciler
+race, a pool-budget lockout, and a payment-provider brownout. What remains
+(S9-S12) is physics: read pressure, caching, tenancy, geography.
 
 ```mermaid
 flowchart LR
@@ -22,10 +24,10 @@ flowchart LR
 
     classDef done fill:#16a34a,stroke:#14532d,color:#f0fdf4
     classDef todo fill:#e2e8f0,stroke:#94a3b8,color:#334155
-    classDef boss fill:#dc2626,stroke:#7f1d1d,color:#fef2f2
+    classDef slain fill:#166534,stroke:#facc15,color:#fef9c3
     class S0,S1,S2,S3,S4,S5,S6,S7 done
     class S9,S10,S11,S12 todo
-    class S8 boss
+    class S8 slain
 ```
 
 ## The score so far
@@ -40,7 +42,7 @@ flowchart LR
 | **S5** | slow the gateway under load; kill the webhook receiver; abandon holds | booking p95 = **the gateway's 2s, verbatim**; 151 PENDING bookings pinned **219 seats + 13 standing tickets forever**; an inline webhook pushed booking p95 to **2.99s and reads to 589ms** (pool starvation), and a dead receiver **rolled back settles with money taken** | booking p95 **123.7ms with the same slow sink**; abandoned holds swept within one interval; unheard charges **reconciled from the gateway's own ledger** (backfilled payment, replayable 201); 3-event backlog survived a hard restart, **zero lost** |
 | **S6** | "something's slow" and "the webhook never arrived" | the app recorded **zero request durations** (the only stopwatch was the client's), and the webhook question took psql archaeology: a LIKE over payloads, no link to the request, no history, no proof the worker was alive | per-route p95 from our own histograms (verified against k6: **112.5 vs 111.8ms**); a partner meltdown drawn live (**436 queued, oldest 87s**) while booking p95 stayed **116ms flat**; the 3 AM question answered in **0.6s** by one correlation id crossing the async boundary — all for **~1.5ms** of overhead |
 | **S7** | split a 1M-row column on a running system | the one-transaction migration held **ACCESS EXCLUSIVE for 10.9s** (pool queued 73 deep, starvation spread to unrelated routes), then the mixed-version window burned every login: **715 failed requests, login success 2%** | expand→migrate→contract under continuous load: five rolling deploys + a **1M-row online backfill in 78s** + a **rehearsed rollback** — **0 failed requests**, booking p99 peaked at 227ms (budget 250), pool waiting zero throughout. Bonus honesty: `forced_relogins: 27` — zero downtime and "everyone got logged out" are both true |
-| S8 | THE SPIKE — everyone at 10:00 | *(next)* | |
+| **S8** | **THE SPIKE** — one drop (2,535 tickets), the whole crowd in minute one; plus round-robin vs every piece of in-process state | in-memory sessions × round-robin: **1 login, 20 requests → 10×200/10×401 exactly** (relogin churn 2.8/s while http_req_failed read 0.00%); memory idempotency × replicas: the S4 retry storm drew blood again — **one intent, two CONFIRMED bookings, two charges**; the gauntlet then caught **our own scale-out bug** (two reconcilers, one booking, two payments) | sessions in the DB (V11) → **forced_relogins: 0** through a rolling restart, any replica serves anyone (ip_hash retired); memory store **deleted**; reconciler row-locked + V12 money constraint → **15/15**. The boss, measured: 1@500 = 4.64% failed → 2@500 = **0.00%**; 4@800 < 2@800 (the plateau inverts — regimes, not vibes); a 2s PSP brownout mid-drop → 2,535 × 502 → **all reconciled, zero lost money**; and **2,535 tickets sold exactly once in every run**. The armor held |
 
 ## Say it in a design review
 
@@ -73,3 +75,10 @@ What each station leaves you able to argue — with the evidence to back it:
   last and alone. Schema changes are measured in lock time, not statement count —
   we held ACCESS EXCLUSIVE for 10.9 seconds once, on purpose, so we never do it
   by accident."
+- **S8:** "Scaling out is a statelessness test: every piece of in-process state is
+  a bet on there being one process, and every 'correct on one instance' claim has
+  a detonation date. Measure the curve - below saturation replicas buy nothing,
+  past the shared bottleneck they subtract - and re-run every old attack after
+  every topology change: our own reconciler double-paid a booking the day there
+  were two of it. Availability bent; correctness did not. That asymmetry is the
+  design."

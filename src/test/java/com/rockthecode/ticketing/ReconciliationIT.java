@@ -146,6 +146,47 @@ class ReconciliationIT {
         });
     }
 
+    @Test
+    void twoReconcilersRacingTheSameBookingSettleItExactlyOnce() throws Exception {
+        // since S8 every replica runs a sweeper — two reconcilers WILL pick up the
+        // same stale PENDING booking. The row lock makes the loser re-read the
+        // outcome instead of the stale scan; V12's unique index makes a second
+        // SUCCEEDED payment impossible outright. (Found by the gauntlet: without
+        // the lock, one booking collected two payments.)
+        var event = Fixtures.smallEvent(root.jdbi(), 3, 2500);
+        String token = loginAs("ada@test.com");
+        TestPaymentSim.get().setLatencyMs(2_000);
+        assertEquals(502, book(event.eventId(), event.seatIds().get(0), token, "race-key-1").statusCode());
+        Thread.sleep(2_300); // gateway finishes; booking is stale enough to reconcile
+
+        // "the twin replica": a second full app instance sharing the database
+        CompositionRoot twin = CompositionRoot.create(TestDatabase.config(TestPaymentSim.baseUrl()));
+        try {
+            var barrier = new java.util.concurrent.CyclicBarrier(2);
+            Runnable sweepA = () -> { await(barrier); root.sweeper().runOnce(); };
+            Runnable sweepB = () -> { await(barrier); twin.sweeper().runOnce(); };
+            var a = new Thread(sweepA); var b = new Thread(sweepB);
+            a.start(); b.start(); a.join(); b.join();
+        } finally {
+            twin.close();
+        }
+
+        root.jdbi().useHandle(h -> {
+            assertEquals("CONFIRMED", h.createQuery("select status from bookings order by id desc limit 1")
+                    .mapTo(String.class).one());
+            assertEquals(1, h.createQuery("select count(*) from payments where status = 'SUCCEEDED'")
+                    .mapTo(Long.class).one(), "two reconcilers, ONE payment — the race is dead");
+        });
+    }
+
+    private static void await(java.util.concurrent.CyclicBarrier barrier) {
+        try {
+            barrier.await();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     // --- helpers -------------------------------------------------------------
 
     private String loginAs(String email) {

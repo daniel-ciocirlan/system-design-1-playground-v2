@@ -187,7 +187,6 @@ path. Validation is fail-fast and reports **all** problems at once.
 | `payment.base-url` | no | `http://localhost:9090` | the payment gateway (payment-sim) |
 | `payment.timeout-ms` | no | `2000` | charge call timeout; on timeout the booking stays PENDING |
 | `db.booking-isolation-level` | no | `READ_COMMITTED` | isolation for the booking claim transaction (`REPEATABLE_READ`/`SERIALIZABLE` supported) |
-| `idempotency.store` | no | `db` | where "has this booking intent already run?" lives: `db` (durable) or `memory` (in-process) |
 | `holds.ttl-seconds` | no | `300` | how long a hold owns its inventory |
 | `sweeper.interval-ms` | no | `5000` | the second clock's tick: hold expiry + PENDING-booking reconciliation |
 | `sweeper.batch-size` | no | `100` | rows per sweep/delivery pass |
@@ -253,7 +252,9 @@ Seeded demo login: `ada@example.com` / `demo` (plus `customer1..199@example.com`
 password — k6 logs in as these).
 
 **Two consumer types, one `Authorization: Bearer` header:** customers hold session
-tokens from `/v1/auth/login`; partners hold static tokens (seeded demo:
+tokens from `/v1/auth/login` — stored in the **database** (SHA-256 at rest, 30-day
+TTL, expired rows swept by the second clock), so any replica honors any login and
+deploys log nobody out; partners hold static tokens (seeded demo:
 `tk_live_tickethub_c8f2a9d4e61b7305`, printed by `./gradlew seed`) stored as SHA-256
 hashes and revocable without a deploy. A revoked partner gets `403`, an unknown
 credential `401` — deliberately distinct. Threat model: [`docs/security.md`](docs/security.md).

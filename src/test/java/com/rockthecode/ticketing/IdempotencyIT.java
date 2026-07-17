@@ -205,50 +205,45 @@ class IdempotencyIT {
     }
 
     @Test
-    void theMemoryStoreGivesTheSameSemanticsOnOneInstance() throws Exception {
-        // idempotency.store=memory — correct on a single instance, which is exactly
-        // what makes it tempting. (What it costs is a later station's subject.)
-        var pg = TestDatabase.get();
-        var memoryConfig = new com.rockthecode.ticketing.config.AppConfig(
-                pg.getJdbcUrl(), pg.getUsername(), pg.getPassword(),
-                4, 5_000, 1_000, 0, "INFO", TestPaymentSim.baseUrl(), 1_000,
-                "READ_COMMITTED", "memory",
-                300, 60_000, 100, 1_000, 60_000, 50, 3);
-        CompositionRoot memoryRoot = CompositionRoot.create(memoryConfig);
-        Javalin memoryServer = App.buildServer(memoryRoot).start(0);
+    void aRetryLandingOnADifferentInstanceStillReplays() throws Exception {
+        // the scale-out property: the key lives in the DATABASE, so instance B knows
+        // what instance A did. (An in-memory store passed the single-instance version
+        // of this test and double-charged in production the day replica #2 arrived.)
+        CompositionRoot rootB = CompositionRoot.create(TestDatabase.config(TestPaymentSim.baseUrl()));
+        Javalin serverB = App.buildServer(rootB).start(0);
         try {
             var event = Fixtures.smallEvent(root.jdbi(), 3, 2500);
-            long customerId = Fixtures.customer(root.jdbi(), "mem@test.com");
-            String token = memoryRoot.sessionStore().create(customerId);
+            long customerId = Fixtures.customer(root.jdbi(), "crossinstance@test.com");
+            String token = root.sessionStore().create(customerId);
             String body = "{\"seatIds\": [%d]}".formatted(event.seatIds().get(0));
-            String url = "http://localhost:" + memoryServer.port();
 
+            // attempt 1 executes on instance A...
             HttpResponse<String> first = http.send(HttpRequest.newBuilder(
-                            URI.create(url + "/v1/events/" + event.eventId() + "/bookings"))
+                            URI.create(baseUrl + "/v1/events/" + event.eventId() + "/bookings"))
                     .header("Content-Type", "application/json")
                     .header("Authorization", "Bearer " + token)
-                    .header("Idempotency-Key", "memory-key-1")
+                    .header("Idempotency-Key", "cross-instance-key-1")
                     .POST(HttpRequest.BodyPublishers.ofString(body)).build(),
                     HttpResponse.BodyHandlers.ofString());
+            // ...the retry lands on instance B (a different process, same database)
             HttpResponse<String> second = http.send(HttpRequest.newBuilder(
-                            URI.create(url + "/v1/events/" + event.eventId() + "/bookings"))
+                            URI.create("http://localhost:" + serverB.port()
+                                    + "/v1/events/" + event.eventId() + "/bookings"))
                     .header("Content-Type", "application/json")
                     .header("Authorization", "Bearer " + token)
-                    .header("Idempotency-Key", "memory-key-1")
+                    .header("Idempotency-Key", "cross-instance-key-1")
                     .POST(HttpRequest.BodyPublishers.ofString(body)).build(),
                     HttpResponse.BodyHandlers.ofString());
 
             assertEquals(201, first.statusCode());
             assertEquals(201, second.statusCode());
-            assertEquals(first.body(), second.body(), "replays work — on THIS instance");
-            root.jdbi().useHandle(h -> {
-                assertEquals(1, h.createQuery("select count(*) from bookings").mapTo(Long.class).one());
-                assertEquals(0, h.createQuery("select count(*) from idempotency_keys").mapTo(Long.class).one(),
-                        "nothing durable: the map is the only record, and it dies with the process");
-            });
+            assertEquals(first.body(), second.body(), "byte-identical replay ACROSS instances");
+            root.jdbi().useHandle(h -> assertEquals(1,
+                    h.createQuery("select count(*) from bookings").mapTo(Long.class).one(),
+                    "one booking, one charge, no matter which replica answered"));
         } finally {
-            memoryServer.stop();
-            memoryRoot.close();
+            serverB.stop();
+            rootB.close();
         }
     }
 

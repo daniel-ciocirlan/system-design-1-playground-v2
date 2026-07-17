@@ -5,16 +5,14 @@ import org.jdbi.v3.core.Handle;
 import java.util.Optional;
 
 /**
- * Where "has this intent already run?" is remembered. Two implementations behind
- * the {@code idempotency.store} config flag:
+ * Where "has this intent already run?" is remembered: the idempotency_keys table.
+ * Claims join the booking transaction, survive restarts, and are visible to every
+ * replica — the three properties that make an idempotency key mean anything.
+ * (An in-process implementation once lived behind a config flag; it was correct
+ * on exactly one instance, and one instance is a phase, not an architecture.)
  *
- *   db      the idempotency_keys table — claims join the booking transaction and
- *           survive restarts (default)
- *   memory  a map in this process — same single-instance semantics, zero schema
- *
- * The {@link Handle} parameters let the db implementation participate in the
- * service-owned transactions; the memory implementation ignores them — an
- * asymmetry with consequences the course collects later.
+ * The {@link Handle} parameters let the store participate in the service-owned
+ * transactions — the claim is atomic with the work it guards.
  */
 public interface IdempotencyStore {
 

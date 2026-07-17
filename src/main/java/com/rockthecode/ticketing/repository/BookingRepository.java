@@ -144,8 +144,24 @@ public final class BookingRepository {
     }
 
     public Optional<Booking> findById(Handle handle, long id) {
+        return findById(handle, id, false);
+    }
+
+    /**
+     * The reconciler's read: FOR UPDATE, because since S8 there are TWO sweepers
+     * (one per replica) and both may pick up the same stale PENDING booking. The
+     * loser blocks here, re-reads a status that is no longer PENDING, and walks
+     * away — without the lock, both "re-checked" a stale truth and both settled
+     * (the gauntlet caught the resulting double payment).
+     */
+    public Optional<Booking> findByIdForUpdate(Handle handle, long id) {
+        return findById(handle, id, true);
+    }
+
+    private Optional<Booking> findById(Handle handle, long id, boolean forUpdate) {
         return handle.createQuery(
-                        "select id, event_id, customer_id, status, total_minor_units, created_at from bookings where id = :id")
+                        "select id, event_id, customer_id, status, total_minor_units, created_at from bookings where id = :id"
+                                + (forUpdate ? " for update" : ""))
                 .bind("id", id)
                 .map((rs, ctx) -> new Booking(
                         rs.getLong("id"),

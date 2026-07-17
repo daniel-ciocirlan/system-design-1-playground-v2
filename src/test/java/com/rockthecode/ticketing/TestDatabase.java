@@ -26,7 +26,7 @@ public final class TestDatabase {
     public static AppConfig config(String paymentBaseUrl) {
         PostgreSQLContainer<?> pg = get();
         return new AppConfig(pg.getJdbcUrl(), pg.getUsername(), pg.getPassword(),
-                4, 5_000, 1_000, 0, "INFO", paymentBaseUrl, 1_000, "READ_COMMITTED", "db",
+                4, 5_000, 1_000, 0, "INFO", paymentBaseUrl, 1_000, "READ_COMMITTED",
                 300, 60_000, 100, 1_000, 60_000, 50, 3);
     }
 

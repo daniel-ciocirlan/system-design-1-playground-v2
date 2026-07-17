@@ -1,5 +1,6 @@
 package com.rockthecode.ticketing.background;
 
+import com.rockthecode.ticketing.auth.SessionStore;
 import com.rockthecode.ticketing.metrics.Metrics;
 import com.rockthecode.ticketing.metrics.QueueGauges;
 import com.rockthecode.ticketing.service.BookingService;
@@ -24,6 +25,7 @@ public final class Sweeper {
 
     private final HoldService holds;
     private final BookingService bookings;
+    private final SessionStore sessions;
     private final Metrics metrics;
     private final QueueGauges queueGauges;
     private final long intervalMs;
@@ -37,11 +39,12 @@ public final class Sweeper {
     private volatile boolean running;
     private Thread thread;
 
-    public Sweeper(HoldService holds, BookingService bookings,
+    public Sweeper(HoldService holds, BookingService bookings, SessionStore sessions,
                    Metrics metrics, QueueGauges queueGauges,
                    long intervalMs, long reconcileAfterMs, int batchSize) {
         this.holds = holds;
         this.bookings = bookings;
+        this.sessions = sessions;
         this.metrics = metrics;
         this.queueGauges = queueGauges;
         this.intervalMs = intervalMs;
@@ -83,8 +86,10 @@ public final class Sweeper {
         try {
             int expired = holds.sweepExpired();
             int reconciled = bookings.reconcilePending(reconcileAfterMs, batchSize);
-            if (expired > 0 || reconciled > 0) {
-                log.info("sweep pass: {} hold(s) expired, {} pending booking(s) reconciled", expired, reconciled);
+            int sessionsGone = sessions.sweepExpired();
+            if (expired > 0 || reconciled > 0 || sessionsGone > 0) {
+                log.info("sweep pass: {} hold(s) expired, {} pending booking(s) reconciled, {} session(s) expired",
+                        expired, reconciled, sessionsGone);
             }
             metrics.add("sweeper_holds_expired_total", expired);
             metrics.add("sweeper_bookings_reconciled_total", reconciled);

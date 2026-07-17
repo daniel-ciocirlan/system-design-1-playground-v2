@@ -22,7 +22,7 @@ public final class Fixtures {
 
     public static void truncateAll(Jdbi jdbi) {
         jdbi.useHandle(h -> h.execute("""
-                truncate outbox, partner_webhooks, hold_standing, hold_seats, holds,
+                truncate sessions, outbox, partner_webhooks, hold_standing, hold_seats, holds,
                          idempotency_keys, partners, payments, standing_tickets, booking_seats,
                          bookings, customers, seats, sections, venue_seats, venue_rows,
                          venue_sections, venues, pricing_tiers, events, organizers

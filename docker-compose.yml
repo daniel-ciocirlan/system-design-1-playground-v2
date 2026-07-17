@@ -1,6 +1,11 @@
 services:
   postgres:
     image: postgres:16
+    # max_connections is a BUDGET, spent by every replica's pool: the S8 rule is
+    # replicas x db.pool-size <= max_connections - headroom (labs/s8/pool_math.sh
+    # shows what happens when the inequality flips). 100 is postgres's default —
+    # stated here explicitly because capacity math should never hide in defaults.
+    command: ["postgres", "-c", "max_connections=100"]
     environment:
       POSTGRES_DB: ticketing
       POSTGRES_USER: ticketing
@@ -121,6 +126,11 @@ services:
     environment:
       BASE_URL: http://nginx:8080
       DURATION: ${K6_DURATION:-2m}
+      # spike knobs (k6/onsale.js) — env must be passed through explicitly;
+      # a knob that isn't listed here silently keeps its script default
+      SPIKE_RPS: ${SPIKE_RPS:-150}
+      MAX_VUS: ${MAX_VUS:-400}
+      LOGIN_POOL: ${LOGIN_POOL:-40}
     command: run /scripts/${K6_SCRIPT:-baseline.js}
     depends_on:
       nginx:

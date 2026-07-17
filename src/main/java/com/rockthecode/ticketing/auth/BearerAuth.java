@@ -10,14 +10,16 @@ import java.util.Optional;
 /**
  * One Authorization header, two consumer types, two auth models — made explicit:
  *
- *   customer session  in-memory token from POST /v1/auth/login; expires with the
- *                     process (a fact with consequences later in the course)
+ *   customer session  opaque token from POST /v1/auth/login, hashed at rest in
+ *                     the sessions table (V11) — visible to every replica,
+ *                     survives every deploy
  *   partner token     static credential, SHA-256 hash at rest in the partners
  *                     table; revoked by flipping status, no deploy needed
  *
- * Resolution order: session map first (no I/O), then a single indexed DB lookup
- * for a partner token. Both resolve to a customer id, because a partner acts
- * through its service-account customer — one ownership model downstream.
+ * Resolution order: sessions first (customers are the common case), then the
+ * partners table — one indexed lookup each. Both resolve to a customer id,
+ * because a partner acts through its service-account customer — one ownership
+ * model downstream.
  */
 public final class BearerAuth {
 

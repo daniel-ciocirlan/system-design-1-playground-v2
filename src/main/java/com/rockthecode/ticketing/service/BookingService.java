@@ -514,7 +514,9 @@ public final class BookingService {
         var charge = gateway.lookupCharge("booking-" + bookingId);
 
         return Boolean.TRUE.equals(jdbi.inTransaction(handle -> {
-            var booking = bookings.findById(handle, bookingId).orElse(null);
+            // FOR UPDATE: the twin replica's reconciler may hold this same booking —
+            // whoever locks second must re-read the OUTCOME, not the stale scan
+            var booking = bookings.findByIdForUpdate(handle, bookingId).orElse(null);
             if (booking == null || booking.status() != BookingStatus.PENDING) {
                 return false; // someone settled it between our scan and now — fine
             }
