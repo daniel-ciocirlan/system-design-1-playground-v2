@@ -39,6 +39,13 @@ public interface IdempotencyStore {
     /** The intent completed: store the response to replay to every retry, verbatim. */
     void storeResponse(Handle handle, String key, int statusCode, String responseBody, long bookingId);
 
+    /** Links the claimed key to the booking its claim transaction created — the
+     *  reconciler's way back from a stuck PENDING booking to the key holding it. */
+    void recordBooking(Handle handle, String key, long bookingId);
+
+    /** The key attached to a booking, if any. */
+    Optional<String> keyForBooking(Handle handle, long bookingId);
+
     /**
      * The attempt terminally failed with no money moved — free the key so a retry
      * is a fresh attempt. For the db store a rolled-back claim releases itself;

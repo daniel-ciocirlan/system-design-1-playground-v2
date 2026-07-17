@@ -68,6 +68,37 @@ public final class SectionRepository {
                 .one();
     }
 
+    /** Standing capacity claimed by LIVE holds in one section (expired-but-unswept holds don't count). */
+    public int countStandingHeld(Handle handle, long sectionId) {
+        return handle.createQuery("""
+                        select coalesce(sum(hs.quantity), 0)
+                        from hold_standing hs
+                        join holds h on h.id = hs.hold_id
+                        where hs.section_id = :sectionId
+                          and h.status = 'ACTIVE' and h.expires_at > now()
+                        """)
+                .bind("sectionId", sectionId)
+                .mapTo(Integer.class)
+                .one();
+    }
+
+    /** Standing capacity held per section across an event, live holds only. */
+    public Map<Long, Integer> standingHeldForEvent(Handle handle, long eventId) {
+        Map<Long, Integer> held = new HashMap<>();
+        handle.createQuery("""
+                        select hs.section_id, sum(hs.quantity) as held_count
+                        from hold_standing hs
+                        join holds h on h.id = hs.hold_id
+                        where h.event_id = :eventId
+                          and h.status = 'ACTIVE' and h.expires_at > now()
+                        group by hs.section_id
+                        """)
+                .bind("eventId", eventId)
+                .map((rs, ctx) -> Map.entry(rs.getLong("section_id"), rs.getInt("held_count")))
+                .forEach(entry -> held.put(entry.getKey(), entry.getValue()));
+        return held;
+    }
+
     /** Standing tickets sold per section across an event; sections with zero sales are absent. */
     public Map<Long, Integer> standingSoldForEvent(Handle handle, long eventId) {
         Map<Long, Integer> sold = new HashMap<>();

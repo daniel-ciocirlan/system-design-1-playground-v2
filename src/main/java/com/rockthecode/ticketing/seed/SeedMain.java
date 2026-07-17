@@ -5,6 +5,7 @@ import com.rockthecode.ticketing.auth.Passwords;
 import com.rockthecode.ticketing.auth.Tokens;
 import com.rockthecode.ticketing.config.AppConfig;
 import com.rockthecode.ticketing.repository.PartnerRepository;
+import com.rockthecode.ticketing.repository.WebhookRepository;
 import com.rockthecode.ticketing.config.InvalidConfigException;
 import org.flywaydb.core.Flyway;
 import org.jdbi.v3.core.Handle;
@@ -48,6 +49,9 @@ public final class SeedMain {
     // In production a token is generated once, shown once, and only its hash is kept.
     public static final String PARTNER_TOKEN = "tk_live_tickethub_c8f2a9d4e61b7305";
     public static final String DISABLED_PARTNER_TOKEN = "tk_live_retired_partner_00000000";
+    // TicketHub's webhook destination (the compose partner-sink) + shared HMAC secret
+    public static final String WEBHOOK_URL = "http://partner-sink:9091/webhooks";
+    public static final String WEBHOOK_SECRET = "whsec_demo_f3a9c2e8d1b4a7f0";
 
     private static final String[] ORGANIZERS = {
             "Northlight Productions", "Bluebird Events Co.", "Cascade Live",
@@ -493,9 +497,14 @@ public final class SeedMain {
                 .bind("n", "Retired Partner (service account)")
                 .bind("p", Passwords.hash(DEMO_PASSWORD))
                 .mapTo(Long.class).one();
-        new PartnerRepository().insert(h, "TicketHub", Tokens.sha256Hex(PARTNER_TOKEN), "ACTIVE", hubCustomer);
+        long hubId = new PartnerRepository().insert(h, "TicketHub", Tokens.sha256Hex(PARTNER_TOKEN),
+                "ACTIVE", hubCustomer);
         new PartnerRepository().insert(h, "Retired Partner", Tokens.sha256Hex(DISABLED_PARTNER_TOKEN),
                 "DISABLED", retiredCustomer);
+        // TicketHub's webhook: booking.created lands at the compose partner-sink.
+        // (The hostname resolves on the compose network; local runs deliver via
+        // localhost thanks to the port mapping only when the app also runs in compose.)
+        new WebhookRepository().insert(h, hubId, WEBHOOK_URL, WEBHOOK_SECRET);
     }
 
     private static double soldFractionFor(String status, Random rng) {

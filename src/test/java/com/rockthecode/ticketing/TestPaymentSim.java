@@ -26,5 +26,6 @@ public final class TestPaymentSim {
     public static void resetKnobs() {
         get().setDeclineRate(0.0);
         get().setLatencyMs(10);
+        get().clearCharges();
     }
 }

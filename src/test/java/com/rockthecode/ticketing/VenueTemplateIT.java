@@ -115,7 +115,7 @@ class VenueTemplateIT {
                       "kind": "STANDING",
                       "availableCount": 3,
                       "rows": [],
-                      "standing": {"capacity": 3, "sold": 0, "remaining": 3, "priceMinorUnits": 2500}
+                      "standing": {"capacity": 3, "sold": 0, "held": 0, "remaining": 3, "priceMinorUnits": 2500}
                     }
                   ]
                 }

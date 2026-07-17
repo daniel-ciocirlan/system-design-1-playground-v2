@@ -61,6 +61,22 @@ public final class DbIdempotencyStore implements IdempotencyStore {
     }
 
     @Override
+    public void recordBooking(Handle handle, String key, long bookingId) {
+        handle.createUpdate("update idempotency_keys set booking_id = :bookingId where key = :key")
+                .bind("bookingId", bookingId)
+                .bind("key", key)
+                .execute();
+    }
+
+    @Override
+    public Optional<String> keyForBooking(Handle handle, long bookingId) {
+        return handle.createQuery("select key from idempotency_keys where booking_id = :bookingId")
+                .bind("bookingId", bookingId)
+                .mapTo(String.class)
+                .findOne();
+    }
+
+    @Override
     public void release(Handle handle, String key) {
         handle.createUpdate("delete from idempotency_keys where key = :key")
                 .bind("key", key)

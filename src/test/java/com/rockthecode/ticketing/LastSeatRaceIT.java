@@ -6,6 +6,8 @@ import com.rockthecode.ticketing.idempotency.DbIdempotencyStore;
 import com.rockthecode.ticketing.domain.StandingOrder;
 import com.rockthecode.ticketing.payment.PaymentGateway;
 import com.rockthecode.ticketing.repository.BookingRepository;
+import com.rockthecode.ticketing.repository.HoldRepository;
+import com.rockthecode.ticketing.repository.OutboxRepository;
 import com.rockthecode.ticketing.repository.EventRepository;
 import com.rockthecode.ticketing.repository.PaymentRepository;
 import com.rockthecode.ticketing.repository.SeatRepository;
@@ -48,10 +50,12 @@ class LastSeatRaceIT {
         // would serialize the crowd through the pool and mask the very race under test
         PostgreSQLContainer<?> pg = TestDatabase.get();
         AppConfig config = new AppConfig(pg.getJdbcUrl(), pg.getUsername(), pg.getPassword(),
-                16, 5_000, 1_000, 0, "INFO", TestPaymentSim.baseUrl(), 1_000, "READ_COMMITTED", "db");
+                16, 5_000, 1_000, 0, "INFO", TestPaymentSim.baseUrl(), 1_000, "READ_COMMITTED", "db",
+                300, 60_000, 100, 1_000, 60_000, 50, 3);
         root = CompositionRoot.create(config);
         bookings = new BookingService(root.jdbi(), new EventRepository(), new SeatRepository(),
                 new SectionRepository(), new BookingRepository(), new PaymentRepository(),
+                new HoldRepository(), new OutboxRepository(),
                 new PaymentGateway(TestPaymentSim.baseUrl(), 1_000, root.objectMapper()),
                 TransactionIsolationLevel.READ_COMMITTED,
                 new DbIdempotencyStore(), root.objectMapper(), 2_000);

@@ -19,7 +19,7 @@ own container.
 ## Run it
 
 ```bash
-docker compose up --build -d     # postgres + payment-sim + app; app healthy only once /ready passes
+docker compose up --build -d     # postgres + payment-sim + partner-sink + app
 ./gradlew seed                   # deterministic catalog: 50 events, ~62k seats + standing, 200 customers, partial sales
 open http://localhost:8080          # demo storefront (log in: ada@example.com / demo)
 curl localhost:8080/v1/events | jq  # or browse the API directly
@@ -75,7 +75,16 @@ flowchart TD
 
 Everything is wired by hand in `bootstrap/CompositionRoot.java` — construction order
 *is* the dependency graph: config → pool → migrations → JDBI → repositories → services
-→ controllers.
+→ controllers → background workers.
+
+**The second clock:** two visible virtual-thread loops in `background/` (started by
+`main()`, never by tests): the **Sweeper** expires abandoned holds and reconciles
+stale PENDING bookings against the payment gateway's own ledger; the **OutboxWorker**
+delivers `booking.created` webhooks written transactionally with their bookings —
+signed (HMAC-SHA256), retried with exponential backoff, at-least-once (consumers
+dedupe on `X-Webhook-Delivery`). The partner's receiver in this repo is
+`labs/partner-sink/` — note the app has no compose dependency on it; bookings
+succeed with the receiver slow, down, or on fire.
 
 **The rule that must not be broken:** transaction boundaries live in the **service
 layer**. A service method opens the transaction (`jdbi.inTransaction(...)`), passes the
@@ -121,6 +130,13 @@ path. Validation is fail-fast and reports **all** problems at once.
 | `payment.timeout-ms` | no | `2000` | charge call timeout; on timeout the booking stays PENDING |
 | `db.booking-isolation-level` | no | `READ_COMMITTED` | isolation for the booking claim transaction (`REPEATABLE_READ`/`SERIALIZABLE` supported) |
 | `idempotency.store` | no | `db` | where "has this booking intent already run?" lives: `db` (durable) or `memory` (in-process) |
+| `holds.ttl-seconds` | no | `300` | how long a hold owns its inventory |
+| `sweeper.interval-ms` | no | `5000` | the second clock's tick: hold expiry + PENDING-booking reconciliation |
+| `sweeper.batch-size` | no | `100` | rows per sweep/delivery pass |
+| `sweeper.reconcile-after-ms` | no | `10000` | how stale a PENDING booking must be before the gateway is asked about it (must exceed the gateway's worst case) |
+| `outbox.poll-interval-ms` | no | `500` | webhook delivery worker cadence |
+| `outbox.retry-base-ms` | no | `2000` | exponential backoff base for failed deliveries |
+| `outbox.max-attempts` | no | `8` | delivery attempts before a row is parked DEAD |
 
 payment-sim has its own knobs: `PAYMENT_LATENCY_MS` (default 100 — pinned and
 deterministic, a lab control) and `PAYMENT_DECLINE_RATE` (default 0.0) as env, plus
@@ -159,6 +175,9 @@ equivalent.
 | GET | `/v1/events/{id}` | — | detail + sections/tiers summary |
 | GET | `/v1/events/{id}/availability` | — | full seat map with statuses + standing capacity per section |
 | POST | `/v1/events/{id}/bookings` | ✓ | `{seatIds[], standing: [{sectionId, quantity}]}` — any mix → 201 CONFIRMED, 409 conflict, 402 declined, 502 gateway down. Send an `Idempotency-Key` header to make retries safe: same key + same body replays the original response byte-identically (see docs/api.md) |
+| POST | `/v1/events/{id}/holds` | ✓ | same body, no charge: exclusive claim with a 5-minute TTL; held inventory is invisible to other buyers |
+| POST | `/v1/holds/{id}/confirm` | ✓ | charge + convert the hold into a booking, atomically; idempotent through the hold itself |
+| DELETE | `/v1/holds/{id}` | ✓ | release early (idempotent); expiry releases automatically via the sweeper |
 | GET | `/v1/me/bookings` | ✓ | the customer's bookings with status |
 | GET | `/v1/organizers/{id}/events` | — | events per organizer |
 | GET | `/health`, `/ready` | — | liveness / readiness (unversioned: their consumer is the infrastructure) |

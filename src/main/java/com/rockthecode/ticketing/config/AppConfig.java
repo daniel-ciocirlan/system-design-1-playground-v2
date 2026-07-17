@@ -26,7 +26,14 @@ public record AppConfig(
         String paymentBaseUrl,
         long paymentTimeoutMs,
         String bookingIsolationLevel,
-        String idempotencyStore
+        String idempotencyStore,
+        int holdsTtlSeconds,
+        long sweeperIntervalMs,
+        int sweeperBatchSize,
+        long sweeperReconcileAfterMs,
+        long outboxPollIntervalMs,
+        long outboxRetryBaseMs,
+        int outboxMaxAttempts
 ) {
 
     private static final Set<String> LOG_LEVELS = Set.of("TRACE", "DEBUG", "INFO", "WARN", "ERROR");
@@ -102,12 +109,24 @@ public record AppConfig(
                     + ", got '" + idempotencyStore + "'");
         }
 
+        // deferred work: hold lifetimes, the sweeper's cadence, and outbox delivery
+        int holdsTtlSeconds = intProp(properties, "holds.ttl-seconds", 300, 10, 3_600, errors);
+        long sweeperIntervalMs = longProp(properties, "sweeper.interval-ms", 5_000, 100, 3_600_000, errors);
+        int sweeperBatchSize = intProp(properties, "sweeper.batch-size", 100, 1, 10_000, errors);
+        long sweeperReconcileAfterMs =
+                longProp(properties, "sweeper.reconcile-after-ms", 10_000, 500, 3_600_000, errors);
+        long outboxPollIntervalMs = longProp(properties, "outbox.poll-interval-ms", 500, 50, 60_000, errors);
+        long outboxRetryBaseMs = longProp(properties, "outbox.retry-base-ms", 2_000, 10, 300_000, errors);
+        int outboxMaxAttempts = intProp(properties, "outbox.max-attempts", 8, 1, 20, errors);
+
         if (!errors.isEmpty()) {
             throw new InvalidConfigException(errors);
         }
         return new AppConfig(dbUrl, dbUser, dbPassword, dbPoolSize,
                 connectionTimeoutMs, validationTimeoutMs, httpPort, logLevel,
-                paymentBaseUrl, paymentTimeoutMs, bookingIsolationLevel, idempotencyStore);
+                paymentBaseUrl, paymentTimeoutMs, bookingIsolationLevel, idempotencyStore,
+                holdsTtlSeconds, sweeperIntervalMs, sweeperBatchSize, sweeperReconcileAfterMs,
+                outboxPollIntervalMs, outboxRetryBaseMs, outboxMaxAttempts);
     }
 
     private static String required(Properties properties, String key, List<String> errors) {
@@ -151,6 +170,9 @@ public record AppConfig(
                 + ", httpPort=" + httpPort + ", logLevel=" + logLevel
                 + ", paymentBaseUrl=" + paymentBaseUrl + ", paymentTimeoutMs=" + paymentTimeoutMs
                 + ", bookingIsolationLevel=" + bookingIsolationLevel
-                + ", idempotencyStore=" + idempotencyStore;
+                + ", idempotencyStore=" + idempotencyStore
+                + ", holdsTtlSeconds=" + holdsTtlSeconds
+                + ", sweeperIntervalMs=" + sweeperIntervalMs
+                + ", outboxPollIntervalMs=" + outboxPollIntervalMs;
     }
 }

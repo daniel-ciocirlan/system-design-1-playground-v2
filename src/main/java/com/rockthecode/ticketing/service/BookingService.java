@@ -11,11 +11,13 @@ import com.rockthecode.ticketing.domain.Event;
 import com.rockthecode.ticketing.domain.EventStatus;
 import com.rockthecode.ticketing.domain.SeatStatus;
 import com.rockthecode.ticketing.domain.SeatWithPrice;
-import com.rockthecode.ticketing.domain.SectionKind;
+import com.rockthecode.ticketing.domain.Hold;
 import com.rockthecode.ticketing.domain.StandingOrder;
 import com.rockthecode.ticketing.payment.PaymentGateway;
 import com.rockthecode.ticketing.payment.PaymentGatewayException;
 import com.rockthecode.ticketing.repository.BookingRepository;
+import com.rockthecode.ticketing.repository.HoldRepository;
+import com.rockthecode.ticketing.repository.OutboxRepository;
 import com.rockthecode.ticketing.repository.EventRepository;
 import com.rockthecode.ticketing.repository.PaymentRepository;
 import com.rockthecode.ticketing.repository.SeatRepository;
@@ -27,11 +29,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.sql.SQLException;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
@@ -52,6 +51,8 @@ public final class BookingService {
     private final SectionRepository sections;
     private final BookingRepository bookings;
     private final PaymentRepository payments;
+    private final HoldRepository holds;
+    private final OutboxRepository outbox;
     private final PaymentGateway gateway;
     private final TransactionIsolationLevel claimIsolation;
     private final IdempotencyStore idempotency;
@@ -62,7 +63,8 @@ public final class BookingService {
 
     public BookingService(Jdbi jdbi, EventRepository events, SeatRepository seats,
                           SectionRepository sections, BookingRepository bookings,
-                          PaymentRepository payments, PaymentGateway gateway,
+                          PaymentRepository payments, HoldRepository holds, OutboxRepository outbox,
+                          PaymentGateway gateway,
                           TransactionIsolationLevel claimIsolation,
                           IdempotencyStore idempotency, ObjectMapper objectMapper,
                           long replayWaitMs) {
@@ -72,6 +74,8 @@ public final class BookingService {
         this.sections = sections;
         this.bookings = bookings;
         this.payments = payments;
+        this.holds = holds;
+        this.outbox = outbox;
         this.gateway = gateway;
         this.claimIsolation = claimIsolation;
         this.idempotency = idempotency;
@@ -158,7 +162,13 @@ public final class BookingService {
                         && !idempotency.tryClaim(handle, idempotencyKey, customerId, requestHash)) {
                     throw new KeyHeldSignal();
                 }
-                return claimInventory(handle, customerId, eventId, seatIds, standing);
+                Claim claimed = claimInventory(handle, customerId, eventId, seatIds, standing);
+                if (idempotencyKey != null) {
+                    // links key -> booking so a stuck PENDING can be traced back to
+                    // the key holding it (the reconciler's job)
+                    idempotency.recordBooking(handle, idempotencyKey, claimed.bookingId());
+                }
+                return claimed;
             });
         } catch (KeyHeldSignal held) {
             throw held;
@@ -195,6 +205,7 @@ public final class BookingService {
                 if (idempotencyKey != null) {
                     idempotency.storeResponse(handle, idempotencyKey, 201, responseBody, claim.bookingId());
                 }
+                enqueueBookingCreated(handle, confirmation, customerId);
             });
             // why: logged after COMMIT — a booking is only news once it is durable.
             log.info("booking confirmed: bookingId={}, customerId={}, eventId={}, seats={}, standing={}, totalMinorUnits={}",
@@ -301,7 +312,7 @@ public final class BookingService {
         List<SeatWithPrice> requestedSeats = List.of();
         if (!seatIds.isEmpty()) {
             requestedSeats = seats.findByIdsWithPrice(handle, seatIds);
-            rejectUnknownOrForeignSeats(eventId, seatIds, requestedSeats);
+            InventoryChecks.rejectUnknownOrForeignSeats(eventId, seatIds, requestedSeats);
             List<Long> alreadySold = requestedSeats.stream()
                     .filter(seat -> seat.status() == SeatStatus.SOLD)
                     .map(SeatWithPrice::id)
@@ -309,15 +320,25 @@ public final class BookingService {
             if (!alreadySold.isEmpty()) {
                 throw new ConflictException("SEAT_ALREADY_SOLD", "seats already sold: " + alreadySold);
             }
+            List<Long> held = requestedSeats.stream()
+                    .filter(seat -> seat.status() == SeatStatus.HELD)
+                    .map(SeatWithPrice::id)
+                    .toList();
+            if (!held.isEmpty()) {
+                throw new ConflictException("SEAT_ALREADY_HELD",
+                        "seats held by someone else: " + held + " — they free when the hold expires");
+            }
         }
 
         Map<Long, SectionRepository.SectionInfo> standingSections = Map.of();
         if (!standing.isEmpty()) {
-            standingSections = validateStandingSections(handle, eventId, standing);
+            standingSections = InventoryChecks.validateStandingSections(handle, sections, eventId, standing);
             for (StandingOrder order : standing) {
                 int capacity = standingSections.get(order.sectionId()).standingCapacity();
-                int sold = sections.countStandingSold(handle, order.sectionId());
-                int remaining = capacity - sold;
+                // sold tickets AND live holds both consume capacity
+                int taken = sections.countStandingSold(handle, order.sectionId())
+                        + sections.countStandingHeld(handle, order.sectionId());
+                int remaining = capacity - taken;
                 if (order.quantity() > remaining) {
                     throw new ConflictException("STANDING_SOLD_OUT",
                             "not enough standing capacity in section " + order.sectionId()
@@ -326,8 +347,11 @@ public final class BookingService {
             }
         }
 
-        if (!seatIds.isEmpty()) {
-            seats.markSold(handle, seatIds);
+        // guarded transition + count check: a HELD seat has an owner but no
+        // booking_seats row, so the unique index alone can't police this race
+        if (!seatIds.isEmpty() && seats.markSold(handle, seatIds) != seatIds.size()) {
+            throw new ConflictException("BOOKING_CONFLICT",
+                    "another claim raced yours; nothing was charged — retry");
         }
 
         long total = requestedSeats.stream().mapToLong(SeatWithPrice::priceMinorUnits).sum();
@@ -346,54 +370,234 @@ public final class BookingService {
         return new Claim(inserted.id(), total, inserted.createdAt(), requestedSeats, standing);
     }
 
-    /** Standing orders must reference existing, STANDING-kind sections of this event. */
-    private Map<Long, SectionRepository.SectionInfo> validateStandingSections(
-            Handle handle, long eventId, List<StandingOrder> standing) {
-        List<Long> sectionIds = standing.stream().map(StandingOrder::sectionId).toList();
-        // for update: holds a row lock per section until this claim commits, so the
-        // count-vs-capacity check below cannot race a concurrent claim (write skew)
-        Map<Long, SectionRepository.SectionInfo> found = sections.findByIdsForUpdate(handle, sectionIds).stream()
-                .collect(Collectors.toMap(SectionRepository.SectionInfo::id, Function.identity()));
+    // ------------------------------------------------------------------------
+    // Hold confirmation: the hold owns the inventory; confirming charges the
+    // customer and transfers ownership hold -> booking atomically in the settle
+    // transaction. The hold id is the intent's identity — confirm is naturally
+    // idempotent through the hold's lifecycle, no header needed.
+    // ------------------------------------------------------------------------
 
-        List<Long> unknown = sectionIds.stream().filter(id -> !found.containsKey(id)).toList();
-        if (!unknown.isEmpty()) {
-            throw new ValidationException("standing", "unknown section ids: " + unknown);
+    public BookingConfirmation confirmHold(long customerId, long holdId) {
+        // ----- txn 1: lock the hold, vet it, attach a PENDING booking -----------
+        ConfirmClaim claim = jdbi.inTransaction(claimIsolation, handle ->
+                startConfirm(handle, customerId, holdId));
+        if (claim.alreadyConfirmed() != null) {
+            return claim.alreadyConfirmed(); // replay: same hold, same booking
         }
-        List<Long> foreign = found.values().stream()
-                .filter(section -> section.eventId() != eventId)
-                .map(SectionRepository.SectionInfo::id)
-                .toList();
-        if (!foreign.isEmpty()) {
-            throw new ValidationException("standing",
-                    "sections do not belong to event " + eventId + ": " + foreign);
+
+        PaymentGateway.ChargeResult charge;
+        try {
+            charge = gateway.charge(claim.total(), "booking-" + claim.bookingId());
+        } catch (PaymentGatewayException e) {
+            // hold keeps its booking_id: this hold is now mid-payment with an UNKNOWN
+            // outcome — the reconciler owns it; the sweeper must not touch it
+            log.warn("gateway unreachable; hold {} left mid-confirm, booking {} PENDING",
+                    holdId, claim.bookingId(), e);
+            throw new PaymentUnavailableException(claim.bookingId(), e);
         }
-        List<Long> seated = found.values().stream()
-                .filter(section -> section.kind() != SectionKind.STANDING)
-                .map(SectionRepository.SectionInfo::id)
-                .toList();
-        if (!seated.isEmpty()) {
-            throw new ValidationException("standing",
-                    "sections are seated, not standing: " + seated + " (book seats there instead)");
+
+        // ----- txn 2: settle --------------------------------------------------
+        if (charge.succeeded()) {
+            BookingConfirmation confirmation = jdbi.inTransaction(handle ->
+                    completeConfirm(handle, holdId, claim, charge.paymentId(), customerId));
+            log.info("hold confirmed: holdId={}, bookingId={}, customerId={}, totalMinorUnits={}",
+                    holdId, claim.bookingId(), customerId, claim.total());
+            return confirmation;
         }
-        return found;
+
+        jdbi.useTransaction(handle -> {
+            payments.insert(handle, claim.bookingId(), claim.total(), "DECLINED", charge.paymentId());
+            bookings.updateStatus(handle, claim.bookingId(), BookingStatus.FAILED);
+            // the hold survives a decline: seats stay HELD, the customer can fix
+            // their card and confirm again inside their TTL window
+            holds.detachBooking(handle, holdId);
+        });
+        log.info("hold confirm declined: holdId={}, bookingId={}", holdId, claim.bookingId());
+        throw new PaymentDeclinedException(claim.bookingId());
     }
 
-    private static void rejectUnknownOrForeignSeats(long eventId, List<Long> requestedIds, List<SeatWithPrice> found) {
-        if (found.size() != requestedIds.size()) {
-            Set<Long> foundIds = new HashSet<>();
-            for (SeatWithPrice seat : found) {
-                foundIds.add(seat.id());
+    private record ConfirmClaim(long bookingId, long total, java.time.Instant createdAt,
+                                long eventId, List<SeatWithPrice> seats,
+                                List<HoldRepository.StandingLine> standing,
+                                BookingConfirmation alreadyConfirmed) {}
+
+    private ConfirmClaim startConfirm(Handle handle, long customerId, long holdId) {
+        Hold hold = holds.findByIdForUpdate(handle, holdId)
+                .orElseThrow(() -> new NotFoundException("hold " + holdId + " not found"));
+        if (hold.customerId() != customerId) {
+            throw new NotFoundException("hold " + holdId + " not found");
+        }
+        if ("CONFIRMED".equals(hold.status())) {
+            // natural idempotency: re-confirming returns the booking this hold became
+            return new ConfirmClaim(0, 0, null, 0, List.of(), List.of(),
+                    confirmationFor(handle, hold.bookingId()));
+        }
+        if (!hold.active()) {
+            throw new ConflictException("HOLD_NOT_ACTIVE",
+                    "hold " + holdId + " is " + hold.status() + " — take a new hold");
+        }
+        if (hold.expired(java.time.Instant.now())) {
+            throw new ConflictException("HOLD_NOT_ACTIVE",
+                    "hold " + holdId + " expired at " + hold.expiresAt() + " — take a new hold");
+        }
+        if (hold.bookingId() != null) {
+            throw new ConflictException("CONFIRM_IN_FLIGHT",
+                    "hold " + holdId + " already has a payment in flight; retry shortly for its outcome");
+        }
+
+        List<Long> seatIds = holds.seatIds(handle, holdId);
+        List<SeatWithPrice> heldSeats = seatIds.isEmpty()
+                ? List.of()
+                : seats.findByIdsWithPrice(handle, seatIds);
+        List<HoldRepository.StandingLine> standingLines = holds.standingLines(handle, holdId);
+        long total = heldSeats.stream().mapToLong(SeatWithPrice::priceMinorUnits).sum()
+                + standingLines.stream().mapToLong(line -> (long) line.priceMinorUnits() * line.quantity()).sum();
+
+        BookingRepository.Inserted inserted = bookings.insert(handle, hold.eventId(), customerId, total);
+        holds.attachBooking(handle, holdId, inserted.id());
+        return new ConfirmClaim(inserted.id(), total, inserted.createdAt(), hold.eventId(),
+                heldSeats, standingLines, null);
+    }
+
+    /** The ownership transfer, in one transaction: HELD seats become SOLD, lines move, hold closes. */
+    private BookingConfirmation completeConfirm(Handle handle, long holdId, ConfirmClaim claim,
+                                                String paymentId, long customerId) {
+        payments.insert(handle, claim.bookingId(), claim.total(), "SUCCEEDED", paymentId);
+        if (!claim.seats().isEmpty()) {
+            seats.sellHeldSeats(handle, holdId);
+            bookings.insertSeats(handle, claim.bookingId(), claim.seats());
+        }
+        for (HoldRepository.StandingLine line : claim.standing()) {
+            bookings.insertStandingTickets(handle, claim.bookingId(), line.sectionId(),
+                    line.quantity(), line.priceMinorUnits());
+        }
+        bookings.updateStatus(handle, claim.bookingId(), BookingStatus.CONFIRMED);
+        holds.deleteLines(handle, holdId);
+        holds.updateStatus(handle, holdId, "CONFIRMED");
+        BookingConfirmation confirmation = new BookingConfirmation(claim.bookingId(), claim.eventId(), BookingStatus.CONFIRMED,
+                claim.seats().stream().map(SeatWithPrice::id).toList(),
+                claim.standing().stream().map(HoldRepository.StandingLine::asOrder).toList(),
+                claim.total(), claim.createdAt());
+        enqueueBookingCreated(handle, confirmation, customerId);
+        return confirmation;
+    }
+
+    // ------------------------------------------------------------------------
+    // Reconciliation: PENDING bookings are unresolved money. Old enough ones get
+    // their truth from the gateway's own ledger — the only party that knows —
+    // and are settled the way the request path would have settled them.
+    // ------------------------------------------------------------------------
+
+    /** One reconciliation pass. Returns how many stuck bookings were resolved. */
+    public int reconcilePending(long olderThanMs, int batch) {
+        List<Long> stale = jdbi.withHandle(handle -> bookings.stalePendingIds(handle, olderThanMs, batch));
+        int resolved = 0;
+        for (long bookingId : stale) {
+            try {
+                if (reconcileOne(bookingId)) {
+                    resolved++;
+                }
+            } catch (PaymentGatewayException e) {
+                // can't ask the gateway right now — the unknowns stay unknowns; next sweep retries
+                log.warn("reconcile: gateway unavailable while asking about booking {}; deferring", bookingId);
+                break;
+            } catch (RuntimeException e) {
+                log.error("reconcile: booking {} pass failed", bookingId, e);
             }
-            List<Long> unknown = requestedIds.stream().filter(id -> !foundIds.contains(id)).toList();
-            throw new ValidationException("seatIds", "unknown seat ids: " + unknown);
         }
-        List<Long> foreign = found.stream()
-                .filter(seat -> seat.eventId() != eventId)
-                .map(SeatWithPrice::id)
-                .toList();
-        if (!foreign.isEmpty()) {
-            throw new ValidationException("seatIds",
-                    "seats do not belong to event " + eventId + ": " + foreign);
+        return resolved;
+    }
+
+    private boolean reconcileOne(long bookingId) {
+        // why: the gateway is asked OUTSIDE any transaction — never hold a pooled
+        // connection on someone else's computer (the same rule as the charge itself)
+        var charge = gateway.lookupCharge("booking-" + bookingId);
+
+        return Boolean.TRUE.equals(jdbi.inTransaction(handle -> {
+            var booking = bookings.findById(handle, bookingId).orElse(null);
+            if (booking == null || booking.status() != BookingStatus.PENDING) {
+                return false; // someone settled it between our scan and now — fine
+            }
+            var hold = holds.findByBookingId(handle, bookingId);
+
+            if (charge.isPresent() && charge.get().succeeded()) {
+                // money moved: finish what the request path never got to finish
+                payments.insert(handle, bookingId, booking.totalMinorUnits(), "SUCCEEDED",
+                        charge.get().paymentId());
+                if (hold.isPresent()) {
+                    long holdId = hold.get().id();
+                    List<Long> heldSeatIds = holds.seatIds(handle, holdId);
+                    if (!heldSeatIds.isEmpty()) {
+                        seats.sellHeldSeats(handle, holdId);
+                        bookings.insertSeats(handle, bookingId, seats.findByIdsWithPrice(handle, heldSeatIds));
+                    }
+                    for (HoldRepository.StandingLine line : holds.standingLines(handle, holdId)) {
+                        bookings.insertStandingTickets(handle, bookingId, line.sectionId(),
+                                line.quantity(), line.priceMinorUnits());
+                    }
+                    holds.deleteLines(handle, holdId);
+                    holds.updateStatus(handle, holdId, "CONFIRMED");
+                }
+                bookings.updateStatus(handle, bookingId, BookingStatus.CONFIRMED);
+                completeIdempotencyKey(handle, bookingId);
+                enqueueBookingCreated(handle, confirmationFor(handle, bookingId), booking.customerId());
+                log.info("reconciled booking {}: gateway says SUCCEEDED — confirmed", bookingId);
+            } else {
+                // DECLINED, or the gateway has no record: no money moved — release everything
+                if (charge.isPresent()) {
+                    payments.insert(handle, bookingId, booking.totalMinorUnits(), "DECLINED",
+                            charge.get().paymentId());
+                }
+                bookings.updateStatus(handle, bookingId, BookingStatus.FAILED);
+                if (hold.isPresent()) {
+                    // the hold gets its inventory back implicitly: seats never left
+                    // HELD; expiry (or the customer) decides what happens next
+                    holds.detachBooking(handle, hold.get().id());
+                } else {
+                    List<Long> bookedSeatIds = bookings.seatIdsOf(handle, bookingId);
+                    if (!bookedSeatIds.isEmpty()) {
+                        seats.markAvailable(handle, bookedSeatIds);
+                    }
+                    bookings.deleteTicketLines(handle, bookingId);
+                }
+                idempotency.keyForBooking(handle, bookingId)
+                        .ifPresent(key -> idempotency.release(handle, key));
+                log.info("reconciled booking {}: gateway has {} — failed and released", bookingId,
+                        charge.isPresent() ? "a DECLINED charge" : "no record of a charge");
+            }
+            return true;
+        }));
+    }
+
+    /** The announcement rides the settle transaction: fact and "tell the partner" commit together. */
+    private void enqueueBookingCreated(Handle handle, BookingConfirmation confirmation, long customerId) {
+        record BookingCreatedEvent(String type, long bookingId, long eventId, long customerId,
+                                   long totalMinorUnits, java.time.Instant createdAt) {}
+        String payload;
+        try {
+            payload = objectMapper.writeValueAsString(new BookingCreatedEvent("booking.created",
+                    confirmation.bookingId(), confirmation.eventId(), customerId,
+                    confirmation.totalMinorUnits(), confirmation.createdAt()));
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("could not serialize webhook payload", e);
         }
+        outbox.insertForAllWebhooks(handle, "booking.created", payload);
+    }
+
+    /** A reconciled success also completes its idempotency key: retries replay it from now on. */
+    private void completeIdempotencyKey(Handle handle, long bookingId) {
+        idempotency.keyForBooking(handle, bookingId).ifPresent(key ->
+                idempotency.storeResponse(handle, key, 201,
+                        serialize(confirmationFor(handle, bookingId)), bookingId));
+    }
+
+    /** Rebuilds the confirmation a CONFIRMED hold's booking originally produced. */
+    private BookingConfirmation confirmationFor(Handle handle, long bookingId) {
+        var booking = bookings.findById(handle, bookingId)
+                .orElseThrow(() -> new IllegalStateException("confirmed hold points at missing booking " + bookingId));
+        return new BookingConfirmation(booking.id(), booking.eventId(), booking.status(),
+                bookings.seatIdsOf(handle, bookingId),
+                bookings.standingOrdersOf(handle, bookingId),
+                booking.totalMinorUnits(), booking.createdAt());
     }
 }

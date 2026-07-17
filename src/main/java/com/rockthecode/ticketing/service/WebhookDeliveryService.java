@@ -1,0 +1,93 @@
+package com.rockthecode.ticketing.service;
+
+import com.rockthecode.ticketing.auth.Tokens;
+import com.rockthecode.ticketing.repository.OutboxRepository;
+import org.jdbi.v3.core.Jdbi;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.List;
+
+/**
+ * Drains the outbox. Claim (short txn, leased) -> POST (no txn held — the partner's
+ * latency is the partner's problem) -> record outcome (short txn). Failures back
+ * off exponentially; past the attempt budget a row goes DEAD, visible in SQL,
+ * instead of retrying forever.
+ */
+public final class WebhookDeliveryService {
+
+    private static final Logger log = LoggerFactory.getLogger(WebhookDeliveryService.class);
+    private static final Duration POST_TIMEOUT = Duration.ofSeconds(5);
+    private static final long MAX_BACKOFF_MS = 5 * 60_000;
+
+    private final Jdbi jdbi;
+    private final OutboxRepository outbox;
+    private final HttpClient http;
+    private final int batchSize;
+    private final long retryBaseMs;
+    private final int maxAttempts;
+
+    public WebhookDeliveryService(Jdbi jdbi, OutboxRepository outbox,
+                                  int batchSize, long retryBaseMs, int maxAttempts) {
+        this.jdbi = jdbi;
+        this.outbox = outbox;
+        this.http = HttpClient.newBuilder().connectTimeout(POST_TIMEOUT).build();
+        this.batchSize = batchSize;
+        this.retryBaseMs = retryBaseMs;
+        this.maxAttempts = maxAttempts;
+    }
+
+    /** One drain pass: deliver every due row once. Returns deliveries that succeeded. */
+    public int deliverDueBatch() {
+        List<OutboxRepository.Delivery> due = jdbi.inTransaction(handle ->
+                outbox.claimDue(handle, batchSize, POST_TIMEOUT.toSeconds() + 5));
+        int delivered = 0;
+        for (OutboxRepository.Delivery delivery : due) {
+            boolean ok = post(delivery);
+            if (ok) {
+                jdbi.useHandle(handle -> outbox.markDelivered(handle, delivery.id()));
+                delivered++;
+            } else {
+                boolean dead = delivery.attempts() >= maxAttempts;
+                long backoffMs = Math.min(MAX_BACKOFF_MS, retryBaseMs << Math.min(20, delivery.attempts() - 1));
+                jdbi.useHandle(handle -> outbox.recordFailure(handle, delivery.id(), backoffMs, dead));
+                if (dead) {
+                    log.error("webhook delivery {} DEAD after {} attempts (url={})",
+                            delivery.id(), delivery.attempts(), delivery.url());
+                } else {
+                    log.warn("webhook delivery {} failed (attempt {}); retrying in {}ms",
+                            delivery.id(), delivery.attempts(), backoffMs);
+                }
+            }
+        }
+        return delivered;
+    }
+
+    private boolean post(OutboxRepository.Delivery delivery) {
+        try {
+            // the signature proves both sender identity and payload integrity — the
+            // receiver recomputes the HMAC with the shared secret and compares
+            String signature = Tokens.hmacSha256Hex(delivery.secret(), delivery.payload());
+            HttpRequest request = HttpRequest.newBuilder(URI.create(delivery.url()))
+                    .header("Content-Type", "application/json")
+                    .header("X-Webhook-Event", delivery.eventType())
+                    .header("X-Webhook-Delivery", String.valueOf(delivery.id()))
+                    .header("X-Webhook-Signature", "sha256=" + signature)
+                    .timeout(POST_TIMEOUT)
+                    .POST(HttpRequest.BodyPublishers.ofString(delivery.payload()))
+                    .build();
+            HttpResponse<Void> response = http.send(request, HttpResponse.BodyHandlers.discarding());
+            return response.statusCode() >= 200 && response.statusCode() < 300;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+}

@@ -33,6 +33,11 @@ public final class PaymentSim {
     private final Javalin app;
     private volatile long latencyMs;
     private volatile double declineRate;
+    // the gateway's ledger: last charge outcome per reference. Real gateways keep
+    // this forever; ours keeps it as long as the process lives — enough for the
+    // reconciliation story ("only the gateway knows what happened").
+    private final java.util.concurrent.ConcurrentHashMap<String, Map<String, Object>> charges =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     public PaymentSim(long latencyMs, double declineRate) {
         this.latencyMs = latencyMs;
@@ -75,10 +80,27 @@ public final class PaymentSim {
             String paymentId = "pay_" + UUID.randomUUID().toString().replace("-", "").substring(0, 20);
             log.info("charge {} amount={} reference={} -> {}", paymentId, amount, reference,
                     declined ? "DECLINED" : "SUCCEEDED");
+            Map<String, Object> record = Map.of(
+                    "paymentId", paymentId,
+                    "status", declined ? "DECLINED" : "SUCCEEDED",
+                    "amountMinorUnits", amount,
+                    "reference", reference);
+            charges.put(reference, record);
             ctx.json(Map.of(
                     "paymentId", paymentId,
                     "status", declined ? "DECLINED" : "SUCCEEDED",
                     "simulatedLatencyMs", this.latencyMs));
+        });
+
+        // Charge lookup by reference — what a caller uses to RECONCILE an unknown
+        // outcome ("did my charge for booking-42 actually happen?").
+        app.get("/charges/{reference}", ctx -> {
+            Map<String, Object> record = charges.get(ctx.pathParam("reference"));
+            if (record == null) {
+                ctx.status(404).json(Map.of("error", "no charge recorded for this reference"));
+            } else {
+                ctx.json(record);
+            }
         });
     }
 
@@ -93,6 +115,11 @@ public final class PaymentSim {
 
     public void stop() {
         app.stop();
+    }
+
+    /** Test hook: forget the charge ledger (test DBs restart ids, so references repeat). */
+    public void clearCharges() {
+        charges.clear();
     }
 
     /** Test hooks: flip behavior at runtime without restarting. */

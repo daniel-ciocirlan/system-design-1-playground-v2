@@ -35,6 +35,21 @@ public final class InMemoryIdempotencyStore implements IdempotencyStore {
     }
 
     @Override
+    public void recordBooking(Handle ignored, String key, long bookingId) {
+        records.computeIfPresent(key, (k, existing) ->
+                new Record(existing.requestHash(), existing.statusCode(), existing.responseBody(), bookingId));
+    }
+
+    @Override
+    public Optional<String> keyForBooking(Handle ignored, long bookingId) {
+        return records.entrySet().stream()
+                .filter(entry -> entry.getValue().bookingId() != null
+                        && entry.getValue().bookingId() == bookingId)
+                .map(java.util.Map.Entry::getKey)
+                .findFirst();
+    }
+
+    @Override
     public void release(Handle ignored, String key) {
         records.remove(key);
     }

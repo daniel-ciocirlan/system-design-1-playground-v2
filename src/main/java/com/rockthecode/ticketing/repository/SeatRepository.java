@@ -70,10 +70,46 @@ public final class SeatRepository {
                 .list();
     }
 
-    /** Marks the given seats SOLD. */
+    /**
+     * Marks AVAILABLE seats SOLD — guarded, and the caller must check the count.
+     * why: since holds exist, a seat can be owned WITHOUT a booking_seats row
+     * (HELD), so the unique index alone no longer polices every competitor; the
+     * status transition itself must be conditional.
+     */
     public int markSold(Handle handle, List<Long> seatIds) {
-        return handle.createUpdate("update seats set status = 'SOLD' where id in (<seatIds>)")
+        return handle.createUpdate(
+                        "update seats set status = 'SOLD' where id in (<seatIds>) and status = 'AVAILABLE'")
                 .bindList("seatIds", seatIds)
+                .execute();
+    }
+
+    /** Guarded AVAILABLE -> HELD transition for a new hold; caller checks the count. */
+    public int markHeld(Handle handle, List<Long> seatIds) {
+        return handle.createUpdate(
+                        "update seats set status = 'HELD' where id in (<seatIds>) and status = 'AVAILABLE'")
+                .bindList("seatIds", seatIds)
+                .execute();
+    }
+
+    /** Ownership transfer at confirm time: this hold's HELD seats become SOLD. */
+    public int sellHeldSeats(Handle handle, long holdId) {
+        return handle.createUpdate("""
+                        update seats set status = 'SOLD'
+                        where status = 'HELD'
+                          and id in (select seat_id from hold_seats where hold_id = :holdId)
+                        """)
+                .bind("holdId", holdId)
+                .execute();
+    }
+
+    /** Release at expiry/cancel: this hold's HELD seats go back on sale. */
+    public int releaseHeldSeats(Handle handle, long holdId) {
+        return handle.createUpdate("""
+                        update seats set status = 'AVAILABLE'
+                        where status = 'HELD'
+                          and id in (select seat_id from hold_seats where hold_id = :holdId)
+                        """)
+                .bind("holdId", holdId)
                 .execute();
     }
 

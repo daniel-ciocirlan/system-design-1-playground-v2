@@ -4,6 +4,7 @@ import com.rockthecode.ticketing.domain.Booking;
 import com.rockthecode.ticketing.domain.BookingStatus;
 import com.rockthecode.ticketing.domain.CustomerBooking;
 import com.rockthecode.ticketing.domain.SeatWithPrice;
+import com.rockthecode.ticketing.domain.StandingOrder;
 import org.jdbi.v3.core.Handle;
 import org.jdbi.v3.core.statement.PreparedBatch;
 
@@ -99,6 +100,39 @@ public final class BookingRepository {
                         rs.getObject("created_at", OffsetDateTime.class).toInstant(),
                         rs.getInt("seat_count"),
                         rs.getInt("standing_count")))
+                .list();
+    }
+
+    /** PENDING bookings old enough that their charge outcome should be settled by now. */
+    public List<Long> stalePendingIds(Handle handle, long olderThanMs, int batch) {
+        return handle.createQuery("""
+                        select id from bookings
+                        where status = 'PENDING'
+                          and created_at < now() - make_interval(secs => :seconds)
+                        order by created_at
+                        limit :batch
+                        """)
+                .bind("seconds", olderThanMs / 1000.0)
+                .bind("batch", batch)
+                .mapTo(Long.class)
+                .list();
+    }
+
+    public List<Long> seatIdsOf(Handle handle, long bookingId) {
+        return handle.createQuery("select seat_id from booking_seats where booking_id = :id order by seat_id")
+                .bind("id", bookingId)
+                .mapTo(Long.class)
+                .list();
+    }
+
+    public List<StandingOrder> standingOrdersOf(Handle handle, long bookingId) {
+        return handle.createQuery("""
+                        select section_id, count(*) as quantity
+                        from standing_tickets where booking_id = :id
+                        group by section_id order by section_id
+                        """)
+                .bind("id", bookingId)
+                .map((rs, ctx) -> new StandingOrder(rs.getLong("section_id"), rs.getInt("quantity")))
                 .list();
     }
 

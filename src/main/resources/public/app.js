@@ -145,10 +145,11 @@ function renderSeated(box, section) {
     rowEl.innerHTML = `<span class="row-label">${row.label}</span>`;
     for (const seat of row.seats) {
       const btn = document.createElement('button');
-      btn.className = 'seat' + (seat.status === 'SOLD' ? ' sold' : '');
+      // HELD = someone's active hold owns it; render like sold, it may come back
+      btn.className = 'seat' + (seat.status === 'SOLD' ? ' sold' : seat.status === 'HELD' ? ' held' : '');
       btn.style.background = tierColors[seat.pricingTierId] || 'var(--tier2)';
       btn.title = `${section.name} row ${row.label} seat ${seat.number} — ${money(tierPrices[seat.pricingTierId] || 0)}`;
-      if (seat.status !== 'SOLD') {
+      if (seat.status === 'AVAILABLE') {
         if (cart.seats.has(seat.id)) btn.classList.add('selected');
         btn.onclick = () => {
           if (cart.seats.has(seat.id)) {

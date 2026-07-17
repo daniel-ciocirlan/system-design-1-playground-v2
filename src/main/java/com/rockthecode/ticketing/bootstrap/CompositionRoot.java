@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.rockthecode.ticketing.auth.BearerAuth;
+import com.rockthecode.ticketing.background.OutboxWorker;
+import com.rockthecode.ticketing.background.Sweeper;
 import com.rockthecode.ticketing.auth.SessionStore;
 import com.rockthecode.ticketing.config.AppConfig;
 import com.rockthecode.ticketing.idempotency.DbIdempotencyStore;
@@ -13,6 +15,7 @@ import com.rockthecode.ticketing.idempotency.InMemoryIdempotencyStore;
 import com.rockthecode.ticketing.http.AuthController;
 import com.rockthecode.ticketing.http.BookingController;
 import com.rockthecode.ticketing.http.EventController;
+import com.rockthecode.ticketing.http.HoldController;
 import com.rockthecode.ticketing.http.OrganizerController;
 import com.rockthecode.ticketing.ops.HealthController;
 import com.rockthecode.ticketing.ops.RequestTracker;
@@ -20,13 +23,17 @@ import com.rockthecode.ticketing.payment.PaymentGateway;
 import com.rockthecode.ticketing.repository.BookingRepository;
 import com.rockthecode.ticketing.repository.CustomerRepository;
 import com.rockthecode.ticketing.repository.EventRepository;
+import com.rockthecode.ticketing.repository.HoldRepository;
 import com.rockthecode.ticketing.repository.OrganizerRepository;
+import com.rockthecode.ticketing.repository.OutboxRepository;
 import com.rockthecode.ticketing.repository.PartnerRepository;
 import com.rockthecode.ticketing.repository.PaymentRepository;
 import com.rockthecode.ticketing.repository.SeatRepository;
 import com.rockthecode.ticketing.repository.SectionRepository;
 import com.rockthecode.ticketing.service.BookingService;
 import com.rockthecode.ticketing.service.EventService;
+import com.rockthecode.ticketing.service.HoldService;
+import com.rockthecode.ticketing.service.WebhookDeliveryService;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import org.flywaydb.core.Flyway;
@@ -57,6 +64,9 @@ public final class CompositionRoot implements AutoCloseable {
     private final AuthController authController;
     private final EventController eventController;
     private final BookingController bookingController;
+    private final HoldController holdController;
+    private final Sweeper sweeper;
+    private final OutboxWorker outboxWorker;
     private final OrganizerController organizerController;
     private final HealthController healthController;
 
@@ -80,6 +90,8 @@ public final class CompositionRoot implements AutoCloseable {
         CustomerRepository customerRepository = new CustomerRepository();
         OrganizerRepository organizerRepository = new OrganizerRepository();
         PartnerRepository partnerRepository = new PartnerRepository();
+        HoldRepository holdRepository = new HoldRepository();
+        OutboxRepository outboxRepository = new OutboxRepository();
 
         // one Authorization header, two auth models: sessions for humans, tokens for partners
         BearerAuth bearerAuth = new BearerAuth(sessionStore, jdbi, partnerRepository);
@@ -90,12 +102,24 @@ public final class CompositionRoot implements AutoCloseable {
         // --- services (own the transaction boundaries) ---
         EventService eventService =
                 new EventService(jdbi, eventRepository, seatRepository, sectionRepository, organizerRepository);
+        var claimIsolation =
+                org.jdbi.v3.core.transaction.TransactionIsolationLevel.valueOf(config.bookingIsolationLevel());
         BookingService bookingService = new BookingService(jdbi, eventRepository, seatRepository,
-                sectionRepository, bookingRepository, paymentRepository, paymentGateway,
-                org.jdbi.v3.core.transaction.TransactionIsolationLevel.valueOf(config.bookingIsolationLevel()),
-                idempotencyStore, objectMapper,
+                sectionRepository, bookingRepository, paymentRepository, holdRepository, outboxRepository,
+                paymentGateway,
+                claimIsolation, idempotencyStore, objectMapper,
                 // a duplicate must outwait the original's worst case at the gateway
                 config.paymentTimeoutMs() + 1_000);
+        HoldService holdService = new HoldService(jdbi, eventRepository, seatRepository,
+                sectionRepository, holdRepository, claimIsolation,
+                java.time.Duration.ofSeconds(config.holdsTtlSeconds()), config.sweeperBatchSize());
+        WebhookDeliveryService webhookDelivery = new WebhookDeliveryService(jdbi, outboxRepository,
+                config.sweeperBatchSize(), config.outboxRetryBaseMs(), config.outboxMaxAttempts());
+
+        // --- the second clock: background work, built where you can see it ---
+        Sweeper sweeper = new Sweeper(holdService, bookingService,
+                config.sweeperIntervalMs(), config.sweeperReconcileAfterMs(), config.sweeperBatchSize());
+        OutboxWorker outboxWorker = new OutboxWorker(webhookDelivery, config.outboxPollIntervalMs());
 
         // --- http handlers ---
         AuthController authController =
@@ -103,11 +127,14 @@ public final class CompositionRoot implements AutoCloseable {
         EventController eventController = new EventController(eventService);
         BookingController bookingController =
                 new BookingController(bookingService, bearerAuth, objectMapper);
+        HoldController holdController =
+                new HoldController(holdService, bookingService, bearerAuth, objectMapper);
         OrganizerController organizerController = new OrganizerController(eventService);
         HealthController healthController = new HealthController(dataSource, requestTracker);
 
         return new CompositionRoot(dataSource, jdbi, objectMapper, requestTracker, sessionStore,
-                authController, eventController, bookingController, organizerController, healthController);
+                authController, eventController, bookingController, holdController,
+                organizerController, healthController, sweeper, outboxWorker);
     }
 
     private static HikariDataSource createPool(AppConfig config) {
@@ -151,8 +178,9 @@ public final class CompositionRoot implements AutoCloseable {
     private CompositionRoot(HikariDataSource dataSource, Jdbi jdbi, ObjectMapper objectMapper,
                             RequestTracker requestTracker, SessionStore sessionStore,
                             AuthController authController, EventController eventController,
-                            BookingController bookingController, OrganizerController organizerController,
-                            HealthController healthController) {
+                            BookingController bookingController, HoldController holdController,
+                            OrganizerController organizerController,
+                            HealthController healthController, Sweeper sweeper, OutboxWorker outboxWorker) {
         this.dataSource = dataSource;
         this.jdbi = jdbi;
         this.objectMapper = objectMapper;
@@ -161,6 +189,9 @@ public final class CompositionRoot implements AutoCloseable {
         this.authController = authController;
         this.eventController = eventController;
         this.bookingController = bookingController;
+        this.holdController = holdController;
+        this.sweeper = sweeper;
+        this.outboxWorker = outboxWorker;
         this.organizerController = organizerController;
         this.healthController = healthController;
     }
@@ -193,6 +224,24 @@ public final class CompositionRoot implements AutoCloseable {
         return bookingController;
     }
 
+    public HoldController holdController() {
+        return holdController;
+    }
+
+    public Sweeper sweeper() {
+        return sweeper;
+    }
+
+    public OutboxWorker outboxWorker() {
+        return outboxWorker;
+    }
+
+    /** Starts the second clock. Called by main(), NOT by tests — tests drive runOnce(). */
+    public void startBackgroundWork() {
+        sweeper.start();
+        outboxWorker.start();
+    }
+
     public OrganizerController organizerController() {
         return organizerController;
     }
@@ -203,6 +252,8 @@ public final class CompositionRoot implements AutoCloseable {
 
     @Override
     public void close() {
+        sweeper.stop();
+        outboxWorker.stop();
         dataSource.close();
         log.info("connection pool closed");
     }

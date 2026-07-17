@@ -20,6 +20,7 @@ public final class PaymentGateway {
 
     private final HttpClient http;
     private final URI chargeUri;
+    private final String baseUrl;
     private final Duration timeout;
     private final ObjectMapper json;
 
@@ -27,9 +28,39 @@ public final class PaymentGateway {
         this.http = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(timeoutMs))
                 .build();
-        this.chargeUri = URI.create(baseUrl.replaceAll("/$", "") + "/charge");
+        this.baseUrl = baseUrl.replaceAll("/$", "");
+        this.chargeUri = URI.create(this.baseUrl + "/charge");
         this.timeout = Duration.ofMillis(timeoutMs);
         this.json = json;
+    }
+
+    /**
+     * Reconciliation read: the gateway's own record for a reference. Empty = the
+     * gateway never processed a charge for it (safe to treat as not-charged).
+     * @throws PaymentGatewayException when the gateway cannot be asked right now.
+     */
+    public java.util.Optional<ChargeResult> lookupCharge(String reference) {
+        try {
+            HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/charges/" + reference))
+                    .timeout(timeout)
+                    .GET()
+                    .build();
+            HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 404) {
+                return java.util.Optional.empty();
+            }
+            if (response.statusCode() != 200) {
+                throw new PaymentGatewayException("gateway lookup returned HTTP " + response.statusCode());
+            }
+            JsonNode payload = json.readTree(response.body());
+            return java.util.Optional.of(new ChargeResult(
+                    payload.path("paymentId").asText(),
+                    "SUCCEEDED".equals(payload.path("status").asText())));
+        } catch (PaymentGatewayException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new PaymentGatewayException("gateway lookup failed: " + e.getMessage(), e);
+        }
     }
 
     /** @throws PaymentGatewayException when the gateway is unreachable, times out, or misbehaves. */

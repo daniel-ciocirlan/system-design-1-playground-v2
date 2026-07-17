@@ -75,6 +75,7 @@ public final class EventService {
             return assemble(eventId,
                     sections.sectionsForEvent(handle, eventId),
                     sections.standingSoldForEvent(handle, eventId),
+                    sections.standingHeldForEvent(handle, eventId),
                     seats.availabilityRows(handle, eventId));
         });
     }
@@ -95,6 +96,7 @@ public final class EventService {
     private static EventAvailability assemble(long eventId,
                                               List<SectionRepository.SectionInfo> sectionInfos,
                                               Map<Long, Integer> standingSold,
+                                              Map<Long, Integer> standingHeld,
                                               List<SeatRepository.AvailabilityRow> seatRows) {
         // fold the flat seat rows into per-section accumulators, keeping SQL ordering
         Map<Long, SectionAccumulator> seatMap = new LinkedHashMap<>();
@@ -117,10 +119,13 @@ public final class EventService {
             if (info.kind() == SectionKind.STANDING) {
                 int capacity = info.standingCapacity();
                 int sold = standingSold.getOrDefault(info.id(), 0);
-                int remaining = Math.max(0, capacity - sold);
+                // held capacity is spoken for but not yet paid for — it comes back
+                // if the hold expires, so it is neither available nor sold
+                int held = standingHeld.getOrDefault(info.id(), 0);
+                int remaining = Math.max(0, capacity - sold - held);
                 sectionModels.add(new EventAvailability.SectionAvailability(
                         info.id(), info.name(), SectionKind.STANDING, remaining, List.of(),
-                        new EventAvailability.StandingAvailability(capacity, sold, remaining,
+                        new EventAvailability.StandingAvailability(capacity, sold, held, remaining,
                                 info.priceMinorUnits())));
                 totalCapacity += capacity;
                 availableCapacity += remaining;

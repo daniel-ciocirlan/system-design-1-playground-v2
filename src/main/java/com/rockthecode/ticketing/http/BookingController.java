@@ -80,7 +80,7 @@ public final class BookingController {
         }
     }
 
-    private static void validate(BookingRequest request) {
+    static void validate(BookingRequest request) {
         List<FieldError> errors = new ArrayList<>();
 
         List<Long> seatIds = request.seatIds() == null ? List.of() : request.seatIds();

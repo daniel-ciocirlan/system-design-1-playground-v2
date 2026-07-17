@@ -120,3 +120,5 @@ input {
 }
 #toast.ok { border-color: var(--ok); }
 #toast.bad { border-color: var(--bad); }
+
+.seat.held { opacity: 0.45; cursor: not-allowed; filter: grayscale(0.4); }

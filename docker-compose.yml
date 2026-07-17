@@ -32,6 +32,19 @@ services:
       timeout: 2s
       retries: 20
 
+  # the partner's webhook receiver — deliberately flaky-on-demand (latency/fail
+  # knobs). The app does NOT depend on it: that independence is the whole point
+  # of the outbox; bookings succeed with the sink slow, down, or on fire.
+  partner-sink:
+    image: node:22-alpine
+    volumes:
+      - ./labs/partner-sink:/app:ro
+    command: node /app/server.mjs
+    environment:
+      WEBHOOK_SECRET: "whsec_demo_f3a9c2e8d1b4a7f0"
+    ports:
+      - "9091:9091"
+
   app:
     build: .
     ports:

@@ -13,12 +13,13 @@ exists, because the recording shows the failure first.
 
 | Item | State |
 |---|---|
-| Last completed milestone | **M4 (S4)** — partner auth (V4 `partners`: SHA-256 `token_hash`, `status` revocation, service-account `customer_id`; `BearerAuth` resolves sessions→partner tokens; 403 FORBIDDEN distinct from 401; `docs/security.md` threat-model checklist) + idempotency keys (V5 `idempotency_keys`, `response_body` TEXT for byte-identical replay; `idempotency/` package: Db store = `ON CONFLICT DO NOTHING` claimed as FIRST statement of the claim txn, InMemory store = planted S8 debt behind `idempotency.store` flag, default db; replay 201s verbatim + `Idempotency-Replayed` header; 402 un-burns the key; gateway-unknown HOLDS the key → 409 IN_FLIGHT; new codes FORBIDDEN/IDEMPOTENCY_KEY_REUSE/IDEMPOTENCY_KEY_IN_FLIGHT, 15 total). payment-sim gained runtime `POST /admin/knobs`; partner-sim gained CLIENT_TIMEOUT_MS/RETRIES/STANDING/IDEMPOTENCY/PARTNER_TOKEN knobs + replay audit; `labs/s4/` (slow_gateway.sh, double_charge.sql, README w/ diagram). Break captured live (2 bookings/2 charges 497ms apart, 45,600 for a 22,800 intent) + fix (attempt 3 collects the original, byte-identical) + unheard-charge demo (registry #4, still armed). Registry: #3 struck, #9 added. **34 tests green, gauntlet 9/9.** Recording plan `stations/s4.md` |
-| Next milestone | **M5 (S5)** — not started |
-| Git | tags `s0`–`s3` exist; M4 work uncommitted on `master` — commit + tag `s4`. NOTE: s4.md documents THREE logical commits (A = partner auth, B = break tooling [partner-sim knobs + labs/s4 + sim admin endpoint], C = idempotency keys + docs + tests + gauntlet). All three exist fully in the final tree — no temporary code this time |
-| Compose stack | postgres + payment-sim (now with runtime `/admin/knobs`) + app; V5 catalog, isolation READ_COMMITTED, idempotency.store=db (both knobs kept in config — documented exceptions to the flag-prune rule) |
-| Baseline numbers | S4 2m run: booking p95 116.7ms, availability 14.1ms, event_detail 6.9ms, list_events 2.31ms, login 51.3ms, 0/8,431 failures — auth + keys cost nothing at steady load (s4.md). Earlier numbers preserved in each station's file |
-| Engagement layer | `SCOREBOARD.md` (road map w/ S8 boss + rows S0–S4 + design-review lines) and `labs/gauntlet/gauntlet.sh` (**9 weapons, verified 9/9 green**). Every future milestone: add weapon + scoreboard row + "Engagement beats" block in sN.md — see the standing checklist after the DoD below. Mermaid diagrams in README, docs/api.md, labs/s3, labs/s4, and s0–s4 recording plans |
+| Last completed milestone | **M5 (S5)** — holds (V6: ACTIVE/CONFIRMED/RELEASED/EXPIRED lifecycle, `uq_hold_seats_seat`, seats gain HELD, guarded `markSold`, capacity counts sold+held on both paths; POST holds / POST holds/{id}/confirm / DELETE holds; confirm = row-locked vet → PENDING attach → charge → ATOMIC ownership transfer; decline keeps the hold; naturally idempotent via hold state; codes SEAT_ALREADY_HELD/HOLD_NOT_ACTIVE/CONFIRM_IN_FLIGHT, 18 total) + the second clock (`background/Sweeper`: hold expiry + reconciliation of stale PENDING bookings against payment-sim's new charge ledger `GET /charges/{ref}` — closes registry #4 AND #5; `background/OutboxWorker`) + transactional outbox webhooks (V7: row per event×webhook, INSERT..SELECT in ALL THREE settle sites, claim-with-lease FOR UPDATE SKIP LOCKED, HMAC-SHA256 signatures, exponential backoff → DEAD past budget; `labs/partner-sink` compose service with latency/fail knobs, NO app depends_on). 7 new config keys. Workers wired in CompositionRoot, STARTED only by main() — tests drive runOnce(). Breaks captured live: gateway@2s → booking p95 2.0s + 151 PENDING pinning 219 seats; inline webhook (TEMP code, in s5.md appendix only) → 2.99s bookings + 589ms availability (pool starvation) + rolled-back settles on sink death; outbox + same slow sink → 123.7ms; restart w/ backlog → 0 lost. **51 tests green, gauntlet 12/12.** Recording plan `stations/s5.md` |
+| (prior) M4 | **M4 (S4)** — partner auth (V4 `partners`: SHA-256 `token_hash`, `status` revocation, service-account `customer_id`; `BearerAuth` resolves sessions→partner tokens; 403 FORBIDDEN distinct from 401; `docs/security.md` threat-model checklist) + idempotency keys (V5 `idempotency_keys`, `response_body` TEXT for byte-identical replay; `idempotency/` package: Db store = `ON CONFLICT DO NOTHING` claimed as FIRST statement of the claim txn, InMemory store = planted S8 debt behind `idempotency.store` flag, default db; replay 201s verbatim + `Idempotency-Replayed` header; 402 un-burns the key; gateway-unknown HOLDS the key → 409 IN_FLIGHT; new codes FORBIDDEN/IDEMPOTENCY_KEY_REUSE/IDEMPOTENCY_KEY_IN_FLIGHT, 15 total). payment-sim gained runtime `POST /admin/knobs`; partner-sim gained CLIENT_TIMEOUT_MS/RETRIES/STANDING/IDEMPOTENCY/PARTNER_TOKEN knobs + replay audit; `labs/s4/` (slow_gateway.sh, double_charge.sql, README w/ diagram). Break captured live (2 bookings/2 charges 497ms apart, 45,600 for a 22,800 intent) + fix (attempt 3 collects the original, byte-identical) + unheard-charge demo (registry #4, still armed). Registry: #3 struck, #9 added. **34 tests green, gauntlet 9/9.** Recording plan `stations/s4.md` |
+| Next milestone | **M6 (S6)** — not started |
+| Git | tags `s0`–`s4` exist (assumed — user commits); M5 work uncommitted on `master` — commit + tag `s5` as THREE commits (A = holds, B = sweeper+reconciliation, C = outbox+partner-sink; see s5.md). One TEMP block (inline webhooks) lives only in s5.md's appendix for the on-camera demo |
+| Compose stack | postgres + payment-sim (runtime `/admin/knobs` + charge-lookup ledger) + partner-sink (Node, HMAC-verifying webhook receiver w/ knobs) + app; V7 catalog; background: sweeper 5s, outbox worker 500ms |
+| Baseline numbers | S5 2m run: booking p95 114.9ms (best yet — WITH an outbox write + webhook per booking), availability 13.3ms, 0/8,429 failures. Earlier numbers preserved in each station's file |
+| Engagement layer | `SCOREBOARD.md` (road map w/ S8 boss + rows S0–S4 + design-review lines) and `labs/gauntlet/gauntlet.sh` (**12 weapons, verified 12/12 green**; S5 weapons take ~35s of waits). Every future milestone: add weapon + scoreboard row + "Engagement beats" block in sN.md — see the standing checklist after the DoD below. Mermaid diagrams in README, docs/api.md, labs/s3, labs/s4, and s0–s4 recording plans |
 
 **The project in one paragraph.** Event-ticketing backend for a system-design course:
 Java 21, Javalin 6, JDBI 3 + HikariCP, Flyway, PostgreSQL 16, Gradle (Kotlin DSL),
@@ -46,18 +47,17 @@ ErrorMapper, CorrelationId), `service` (EventService, BookingService + domain
 exceptions), `repository` (Event/Seat/Section/Booking/Organizer), `domain` (records),
 `config`, `bootstrap`, `ops` (health/ready, RequestTracker drain), `seed/SeedMain`.
 Migrations in `src/main/resources/db/migration/` (V1 schema, V2 venue templates,
-V3 booking integrity, V4 partners, V5 idempotency keys — never edit old ones,
-Flyway checksums). Packages added at M4: `idempotency/` (store interface + db/
-memory impls), `auth/BearerAuth`+`Tokens`. Tests in `src/test/java/` (BookingFlowIT,
-ApiV1ContractIT, IdempotencyIT, PartnerAuthIT, VenueTemplateIT, LastSeatRaceIT,
-AvailabilityRepositoryIT, ErrorCatalogContractTest + TestDatabase/TestPaymentSim/
-Fixtures — 34 tests, all green). Load: `k6/` (baseline, conflict, race). Labs:
-`labs/s1..s4`, `labs/partner-sim`, `labs/gauntlet`. Docs: `README.md` (student-facing
-onboarding), `docs/api.md` (the v1 API contract — enforced by
-ErrorCatalogContractTest), `docs/security.md` (threat model), `SCOREBOARD.md`,
-`stations/toc.md` (teaching TOC), `stations/sN.md` (recording plan per station;
-s0–s4 exist), this file (build plan). Endpoint list and config-property table live
-in the README — trust them.
+V3 booking integrity, V4 partners, V5 idempotency keys, V6 holds, V7 outbox+webhooks
+— never edit old ones, Flyway checksums). Packages: `idempotency/`, `background/`
+(Sweeper + OutboxWorker — wired in CompositionRoot, started ONLY by main()),
+`auth/BearerAuth`+`Tokens`. Tests in `src/test/java/` (BookingFlowIT, ApiV1ContractIT,
+IdempotencyIT, PartnerAuthIT, HoldFlowIT, ReconciliationIT, OutboxIT, VenueTemplateIT,
+LastSeatRaceIT, AvailabilityRepositoryIT, ErrorCatalogContractTest + TestDatabase/
+TestPaymentSim/Fixtures — 51 tests, all green). Load: `k6/`. Labs: `labs/s1..s5`,
+`labs/partner-sim`, `labs/partner-sink` (compose webhook receiver), `labs/gauntlet`.
+Docs: `README.md`, `docs/api.md` (18-code catalog, enforced), `docs/security.md`,
+`SCOREBOARD.md`, `stations/toc.md`, `stations/sN.md` (s0–s5 exist), this file.
+Endpoint list and config-property table live in the README — trust them.
 
 **Commands.**
 
@@ -330,9 +330,21 @@ partner surface. Plant the in-memory-store debt deliberately.
 
 ---
 
-## M5 (S5) — Deferred work (holds + outbox webhooks)
+## M5 (S5) — Deferred work ✅ DONE (tag `s5` to be created — see status board)
 
-**Scope:** the async pillar. Formalize S0's accidental proto-holds (PENDING bookings
+Built and verified per the acceptance criteria, with decisions documented in s5.md:
+reconciliation INCLUDED (a sweeper that expires PENDING money without asking the
+gateway would be wrong-by-design; payment-sim grew a charge ledger + lookup);
+V6+V7 as two migrations (one per commit); NO webhooks.mode/sweeper.enabled flags in
+the final tree (the inline branch is TEMP code in s5.md's appendix; "sweeper off"
+for demos = the mid-station commit); outbox rows are per-destination with lease-based
+claims (at-least-once + consumer dedup by X-Webhook-Delivery); hold-confirm is
+naturally idempotent via the hold id (no Idempotency-Key needed). Acceptance
+evidence recorded in s5.md: inline p95 2.99s/dead-sink 500s vs outbox 123.7ms/
+zero-lost restart; abandonment storm swept ≤6s; hold→confirm/expiry/two-holds/outbox
+ITs all green.
+
+**Scope (original):** the async pillar. Formalize S0's accidental proto-holds (PENDING bookings
 that leak seats) into real holds with TTL + sweeper; add outbox-driven webhooks.
 The leak break already exists in production shape: stop payment-sim under load and
 count stuck PENDING bookings (registry item #5 in s0.md; its pinning test was scrubbed

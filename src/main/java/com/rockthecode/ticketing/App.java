@@ -57,6 +57,7 @@ public final class App {
         Runtime.getRuntime()
                 .addShutdownHook(new Thread(() -> shutdown(server, root), "shutdown-hook"));
         server.start(config.httpPort());
+        root.startBackgroundWork();
         log.info("ticketing service listening on port {}", config.httpPort());
     }
 
@@ -107,6 +108,9 @@ public final class App {
         server.get("/v1/events/{id}", root.eventController()::detail);
         server.get("/v1/events/{id}/availability", root.eventController()::availability);
         server.post("/v1/events/{id}/bookings", root.bookingController()::create);   // auth required
+        server.post("/v1/events/{id}/holds", root.holdController()::create);         // auth required
+        server.post("/v1/holds/{id}/confirm", root.holdController()::confirm);       // auth required
+        server.delete("/v1/holds/{id}", root.holdController()::release);             // auth required
         server.get("/v1/me/bookings", root.bookingController()::myBookings);         // auth required
         server.get("/v1/organizers/{id}/events", root.organizerController()::listEvents);
 

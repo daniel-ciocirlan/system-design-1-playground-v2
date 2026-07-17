@@ -212,7 +212,8 @@ class IdempotencyIT {
         var memoryConfig = new com.rockthecode.ticketing.config.AppConfig(
                 pg.getJdbcUrl(), pg.getUsername(), pg.getPassword(),
                 4, 5_000, 1_000, 0, "INFO", TestPaymentSim.baseUrl(), 1_000,
-                "READ_COMMITTED", "memory");
+                "READ_COMMITTED", "memory",
+                300, 60_000, 100, 1_000, 60_000, 50, 3);
         CompositionRoot memoryRoot = CompositionRoot.create(memoryConfig);
         Javalin memoryServer = App.buildServer(memoryRoot).start(0);
         try {

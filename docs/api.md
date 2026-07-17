@@ -54,6 +54,9 @@ Tokens are opaque; do not parse them. See `docs/security.md` for the threat mode
 | GET | `/v1/events/{id}` | — | event detail: sections + pricing tiers |
 | GET | `/v1/events/{id}/availability` | — | full seat map + standing capacity per section |
 | POST | `/v1/events/{id}/bookings` | auth | `201` booking confirmation |
+| POST | `/v1/events/{id}/holds` | auth | `201` hold: exclusive claim on inventory, expires after the TTL |
+| POST | `/v1/holds/{id}/confirm` | auth | `201` booking confirmation — charges and consumes the hold |
+| DELETE | `/v1/holds/{id}` | auth | `204` release the hold early (idempotent) |
 | GET | `/v1/me/bookings` | auth | the caller's bookings |
 | GET | `/v1/organizers/{id}/events` | — | events per organizer (unpaginated — small) |
 
@@ -127,6 +130,39 @@ sequenceDiagram
     A-->>P: 201, the ORIGINAL response, Idempotency-Replayed: true
 ```
 
+### Holds: reserve now, pay inside the window
+
+`POST /v1/events/{id}/holds` takes the same body as a booking and claims the
+inventory **without charging**: held seats show `status: "HELD"` in availability,
+held standing capacity appears in `standing.held`, and neither is bookable by
+anyone else. The response carries `holdId` and `expiresAt` (TTL is server-side,
+currently 5 minutes). Then:
+
+- `POST /v1/holds/{id}/confirm` (no body) charges the held total and converts the
+  hold into a booking atomically. Confirm is idempotent through the hold itself —
+  confirming a confirmed hold returns the same booking. A declined card keeps the
+  hold alive; fix the payment method and confirm again inside the window.
+- `DELETE /v1/holds/{id}` releases early; expiry releases automatically. Expired
+  or released holds refuse to confirm with `409 HOLD_NOT_ACTIVE`.
+
+```mermaid
+stateDiagram-v2
+    [*] --> ACTIVE : POST holds — inventory claimed, clock starts
+    ACTIVE --> CONFIRMED : confirm — charged, inventory becomes a booking
+    ACTIVE --> RELEASED : DELETE — inventory returns
+    ACTIVE --> EXPIRED : TTL passes — inventory returns
+    ACTIVE --> ACTIVE : confirm declined (402) — hold survives, try again
+```
+
+### Webhooks (partners)
+
+Partners with a registered webhook receive `booking.created` events by POST. Each
+delivery carries `X-Webhook-Event`, `X-Webhook-Delivery` (unique id) and
+`X-Webhook-Signature: sha256=<hex>` — the HMAC-SHA256 of the raw body with your
+shared secret; verify it before trusting the payload. Delivery is **at-least-once**
+with exponential backoff: dedupe on `X-Webhook-Delivery`. Respond 2xx to
+acknowledge; anything else is retried.
+
 ## Errors
 
 Every non-2xx response has the same envelope:
@@ -155,7 +191,10 @@ status like the closest generic one).
 | `UNVERSIONED_PATH` | 404 | you called a pre-versioning path; the message points at the `/v1` equivalent |
 | `EVENT_NOT_ON_SALE` | 409 | the event exists but is not currently selling |
 | `SEAT_ALREADY_SOLD` | 409 | another booking took one of the requested seats first; nothing was charged |
-| `STANDING_SOLD_OUT` | 409 | a standing section lacks the requested quantity; nothing was charged |
+| `SEAT_ALREADY_HELD` | 409 | someone's active hold owns one of the requested seats; it frees if their hold expires |
+| `STANDING_SOLD_OUT` | 409 | a standing section lacks the requested quantity (sold + held); nothing was charged |
+| `HOLD_NOT_ACTIVE` | 409 | the hold expired, was released, or was already confirmed — take a new hold |
+| `CONFIRM_IN_FLIGHT` | 409 | this hold's payment is executing right now; retry shortly for its outcome |
 | `BOOKING_CONFLICT` | 409 | another booking raced yours; nothing was charged — safe to retry |
 | `IDEMPOTENCY_KEY_IN_FLIGHT` | 409 | the original request with this key is still executing; retry to collect its result |
 | `IDEMPOTENCY_KEY_REUSE` | 422 | this key was already used for a different request; keys are per-intent |
