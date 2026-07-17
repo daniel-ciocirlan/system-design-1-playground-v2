@@ -23,8 +23,8 @@ flowchart LR
     classDef done fill:#16a34a,stroke:#14532d,color:#f0fdf4
     classDef todo fill:#e2e8f0,stroke:#94a3b8,color:#334155
     classDef boss fill:#dc2626,stroke:#7f1d1d,color:#fef2f2
-    class S0,S1,S2,S3,S4,S5 done
-    class S6,S7,S9,S10,S11,S12 todo
+    class S0,S1,S2,S3,S4,S5,S6 done
+    class S7,S9,S10,S11,S12 todo
     class S8 boss
 ```
 
@@ -38,7 +38,8 @@ flowchart LR
 | **S3** | rename one response field; paginate while the catalog changes | breakage shipped **silently** (`undefined` in the UI, load test green); offset walk lost/duplicated events **3/3 runs** | breakage caught pre-deploy (**exit 1, exact JSON path**); cursor walk **exact-once** under churn; contract enforced by build-breaking tests |
 | **S4** | a timed-out checkout, retried by a partner's client | partner saw **two timeouts** and believed nothing was booked; the DB held **2 CONFIRMED bookings + 2 charges, 497ms apart** — the customer paid **45,600 for a 22,800 intent** | same scenario: attempts 1–2 time out, attempt 3 collects **the original booking, byte-identical, exactly 1 charge**; a revoked partner is a 403, not a mystery |
 | **S5** | slow the gateway under load; kill the webhook receiver; abandon holds | booking p95 = **the gateway's 2s, verbatim**; 151 PENDING bookings pinned **219 seats + 13 standing tickets forever**; an inline webhook pushed booking p95 to **2.99s and reads to 589ms** (pool starvation), and a dead receiver **rolled back settles with money taken** | booking p95 **123.7ms with the same slow sink**; abandoned holds swept within one interval; unheard charges **reconciled from the gateway's own ledger** (backfilled payment, replayable 201); 3-event backlog survived a hard restart, **zero lost** |
-| S6 | "something's slow" and "the webhook never arrived" | *you literally cannot answer either…* | *(next)* |
+| **S6** | "something's slow" and "the webhook never arrived" | the app recorded **zero request durations** (the only stopwatch was the client's), and the webhook question took psql archaeology: a LIKE over payloads, no link to the request, no history, no proof the worker was alive | per-route p95 from our own histograms (verified against k6: **112.5 vs 111.8ms**); a partner meltdown drawn live (**436 queued, oldest 87s**) while booking p95 stayed **116ms flat**; the 3 AM question answered in **0.6s** by one correlation id crossing the async boundary — all for **~1.5ms** of overhead |
+| S7 | a breaking schema change on a running system | *(next)* | |
 
 ## Say it in a design review
 
@@ -61,3 +62,7 @@ What each station leaves you able to argue — with the evidence to back it:
   the intent-to-tell in one transaction, and let a worker own delivery. And a
   PENDING anything is unresolved money: the system needs a second clock that
   expires the stale and reconciles the unknown."
+- **S6:** "RED per route, depth-and-age per queue, last-ran age per loop — that
+  covers every incident we've staged. And two rules that bite: label cardinality
+  is a budget, and the scrape must never borrow the resource it measures. Context
+  that has to survive a queue gets stored in the queue — that's all a trace is."

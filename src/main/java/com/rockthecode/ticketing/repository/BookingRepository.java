@@ -118,6 +118,13 @@ public final class BookingRepository {
                 .list();
     }
 
+    /** Every PENDING booking is unresolved money — this count belongs on a dashboard. */
+    public long countPending(Handle handle) {
+        return handle.createQuery("select count(*) from bookings where status = 'PENDING'")
+                .mapTo(Long.class)
+                .one();
+    }
+
     public List<Long> seatIdsOf(Handle handle, long bookingId) {
         return handle.createQuery("select seat_id from booking_seats where booking_id = :id order by seat_id")
                 .bind("id", bookingId)

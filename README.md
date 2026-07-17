@@ -53,6 +53,38 @@ station, with the before/after numbers. The attacks themselves never retire:
 ./labs/gauntlet/gauntlet.sh   # replay every attack that ever broke this system — must stay green
 ```
 
+## Observability
+
+The app exports metrics at `GET /metrics` in Prometheus text format — **hand-rolled**
+(`metrics/` package: a counter is a `LongAdder`, a histogram is an array of buckets,
+a gauge is a supplier; the exposition is a page of text). No agent, no Micrometer:
+the whole distance from "code did a thing" to "a graph shows it" is three small files.
+
+- **RED per route** — `http_requests_total{route,method,status}` +
+  `http_request_duration_ms` histograms, recorded by one before/after filter pair.
+  Routes are labeled by *pattern* (`/v1/events/{id}`), never raw paths.
+- **Saturation** — Hikari pool gauges (`db_pool_connections{state}`,
+  `db_pool_waiting_threads`) straight off the pool's MXBean.
+- **The async floor** — `outbox_pending`, `outbox_oldest_pending_age_seconds`,
+  `outbox_dead`, `holds_active`, `bookings_pending`,
+  `webhook_deliveries_total{outcome}`, and `worker_last_run_age_seconds{worker}`
+  (a growing age = a dead background loop, the failure logs can only show as silence).
+  DB-derived gauges are refreshed on the **sweeper's tick**, never at scrape time —
+  `/metrics` reads memory only, so the dashboard stays alive precisely when the pool
+  is starved.
+
+Dashboards (Prometheus + Grafana, provisioned, one command):
+
+```bash
+docker compose --profile obs up -d     # Grafana: http://localhost:3001  (Prometheus: :9092)
+```
+
+**Tracing across the async boundary:** the correlation id a request arrives with (or
+is assigned) is stamped onto every outbox row it creates (V8); the delivery worker
+re-enters that id in its MDC and sends it as `X-Correlation-Id` on the webhook POST.
+One id, one grep, whole story — request, settle, delivery attempts, and the partner's
+own receipt. `labs/s6/find_webhook.sh <correlation-id>` runs that drill.
+
 ## Tests
 
 ```bash
@@ -71,6 +103,7 @@ flowchart TD
     S --> R["repository/*<br/>hand-written SQL against a Handle it is GIVEN"]
     R --> P[("PostgreSQL 16<br/>Flyway migrations, HikariCP pool")]
     S -->|"charge (synchronous, no txn held)"| G["payment-sim<br/>fake gateway, pinned 100ms"]
+    M["Prometheus + Grafana<br/>(profile obs)"] -.->|"pull /metrics every 5s"| H
 ```
 
 Everything is wired by hand in `bootstrap/CompositionRoot.java` — construction order
@@ -181,6 +214,7 @@ equivalent.
 | GET | `/v1/me/bookings` | ✓ | the customer's bookings with status |
 | GET | `/v1/organizers/{id}/events` | — | events per organizer |
 | GET | `/health`, `/ready` | — | liveness / readiness (unversioned: their consumer is the infrastructure) |
+| GET | `/metrics` | — | Prometheus text format, rendered from memory (unversioned: ops surface) |
 | GET | `/` | — | demo storefront (static page) |
 
 `labs/partner-sim/` contains a zero-dependency consumer simulator that walks the

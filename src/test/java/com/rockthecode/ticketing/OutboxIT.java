@@ -41,7 +41,7 @@ class OutboxIT {
     static final List<ReceivedWebhook> received = new CopyOnWriteArrayList<>();
     static final AtomicInteger failNext = new AtomicInteger(0);
 
-    record ReceivedWebhook(String event, String delivery, String signature, String body) {}
+    record ReceivedWebhook(String event, String delivery, String signature, String correlationId, String body) {}
 
     @BeforeAll
     static void start() {
@@ -61,6 +61,7 @@ class OutboxIT {
                     ctx.header("X-Webhook-Event"),
                     ctx.header("X-Webhook-Delivery"),
                     ctx.header("X-Webhook-Signature"),
+                    ctx.header("X-Correlation-Id"),
                     ctx.body()));
             ctx.status(200);
         }).start(0);
@@ -152,6 +153,35 @@ class OutboxIT {
         root.jdbi().useHandle(h -> assertEquals("DEAD",
                 h.createQuery("select status from outbox order by id desc limit 1").mapTo(String.class).one(),
                 "past the budget the row is parked, visible in SQL — not retried forever"));
+    }
+
+    @Test
+    void theRequestsCorrelationIdCrossesTheAsyncBoundary() throws Exception {
+        registerWebhook();
+        var event = Fixtures.smallEvent(root.jdbi(), 3, 2500);
+        long customerId = Fixtures.customer(root.jdbi(), "outbox@test.com");
+        String token = root.sessionStore().create(customerId);
+
+        // the caller stitches its own trace id into the request...
+        HttpResponse<String> response = http.send(HttpRequest.newBuilder(
+                        URI.create(baseUrl + "/v1/events/" + event.eventId() + "/bookings"))
+                .header("Content-Type", "application/json")
+                .header("Authorization", "Bearer " + token)
+                .header("X-Correlation-Id", "trace-me-42")
+                .POST(HttpRequest.BodyPublishers.ofString(
+                        "{\"seatIds\": [" + event.seatIds().get(0) + "]}"))
+                .build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(201, response.statusCode());
+
+        // ...the outbox row born in the settle transaction remembers it...
+        root.jdbi().useHandle(h -> assertEquals("trace-me-42",
+                h.createQuery("select correlation_id from outbox order by id desc limit 1")
+                        .mapTo(String.class).one()));
+
+        // ...and the delivery, on a different thread on a different clock, still carries it
+        assertEquals(1, root.outboxWorker().runOnce());
+        assertEquals("trace-me-42", received.get(0).correlationId(),
+                "one id follows request -> txn -> outbox -> worker -> partner");
     }
 
     @Test

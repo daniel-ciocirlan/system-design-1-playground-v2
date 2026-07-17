@@ -162,7 +162,7 @@ class ApiV1ContractIT {
         // independently-deployed consumers call; only the infrastructure surface
         // (probes, whose consumer deploys atomically with us) stays outside /v1.
         // A new unversioned route either joins this reviewed allowlist or fails here.
-        Set<String> opsAllowlist = Set.of("/health", "/ready");
+        Set<String> opsAllowlist = Set.of("/health", "/ready", "/metrics");
 
         List<String> routes = server.unsafeConfig().pvt.internalRouter.allHttpHandlers().stream()
                 .map(parsed -> parsed.getEndpoint())

@@ -13,13 +13,13 @@ exists, because the recording shows the failure first.
 
 | Item | State |
 |---|---|
-| Last completed milestone | **M5 (S5)** — holds (V6: ACTIVE/CONFIRMED/RELEASED/EXPIRED lifecycle, `uq_hold_seats_seat`, seats gain HELD, guarded `markSold`, capacity counts sold+held on both paths; POST holds / POST holds/{id}/confirm / DELETE holds; confirm = row-locked vet → PENDING attach → charge → ATOMIC ownership transfer; decline keeps the hold; naturally idempotent via hold state; codes SEAT_ALREADY_HELD/HOLD_NOT_ACTIVE/CONFIRM_IN_FLIGHT, 18 total) + the second clock (`background/Sweeper`: hold expiry + reconciliation of stale PENDING bookings against payment-sim's new charge ledger `GET /charges/{ref}` — closes registry #4 AND #5; `background/OutboxWorker`) + transactional outbox webhooks (V7: row per event×webhook, INSERT..SELECT in ALL THREE settle sites, claim-with-lease FOR UPDATE SKIP LOCKED, HMAC-SHA256 signatures, exponential backoff → DEAD past budget; `labs/partner-sink` compose service with latency/fail knobs, NO app depends_on). 7 new config keys. Workers wired in CompositionRoot, STARTED only by main() — tests drive runOnce(). Breaks captured live: gateway@2s → booking p95 2.0s + 151 PENDING pinning 219 seats; inline webhook (TEMP code, in s5.md appendix only) → 2.99s bookings + 589ms availability (pool starvation) + rolled-back settles on sink death; outbox + same slow sink → 123.7ms; restart w/ backlog → 0 lost. **51 tests green, gauntlet 12/12.** Recording plan `stations/s5.md` |
-| (prior) M4 | **M4 (S4)** — partner auth (V4 `partners`: SHA-256 `token_hash`, `status` revocation, service-account `customer_id`; `BearerAuth` resolves sessions→partner tokens; 403 FORBIDDEN distinct from 401; `docs/security.md` threat-model checklist) + idempotency keys (V5 `idempotency_keys`, `response_body` TEXT for byte-identical replay; `idempotency/` package: Db store = `ON CONFLICT DO NOTHING` claimed as FIRST statement of the claim txn, InMemory store = planted S8 debt behind `idempotency.store` flag, default db; replay 201s verbatim + `Idempotency-Replayed` header; 402 un-burns the key; gateway-unknown HOLDS the key → 409 IN_FLIGHT; new codes FORBIDDEN/IDEMPOTENCY_KEY_REUSE/IDEMPOTENCY_KEY_IN_FLIGHT, 15 total). payment-sim gained runtime `POST /admin/knobs`; partner-sim gained CLIENT_TIMEOUT_MS/RETRIES/STANDING/IDEMPOTENCY/PARTNER_TOKEN knobs + replay audit; `labs/s4/` (slow_gateway.sh, double_charge.sql, README w/ diagram). Break captured live (2 bookings/2 charges 497ms apart, 45,600 for a 22,800 intent) + fix (attempt 3 collects the original, byte-identical) + unheard-charge demo (registry #4, still armed). Registry: #3 struck, #9 added. **34 tests green, gauntlet 9/9.** Recording plan `stations/s4.md` |
-| Next milestone | **M6 (S6)** — not started |
-| Git | tags `s0`–`s4` exist (assumed — user commits); M5 work uncommitted on `master` — commit + tag `s5` as THREE commits (A = holds, B = sweeper+reconciliation, C = outbox+partner-sink; see s5.md). One TEMP block (inline webhooks) lives only in s5.md's appendix for the on-camera demo |
-| Compose stack | postgres + payment-sim (runtime `/admin/knobs` + charge-lookup ledger) + partner-sink (Node, HMAC-verifying webhook receiver w/ knobs) + app; V7 catalog; background: sweeper 5s, outbox worker 500ms |
-| Baseline numbers | S5 2m run: booking p95 114.9ms (best yet — WITH an outbox write + webhook per booking), availability 13.3ms, 0/8,429 failures. Earlier numbers preserved in each station's file |
-| Engagement layer | `SCOREBOARD.md` (road map w/ S8 boss + rows S0–S4 + design-review lines) and `labs/gauntlet/gauntlet.sh` (**12 weapons, verified 12/12 green**; S5 weapons take ~35s of waits). Every future milestone: add weapon + scoreboard row + "Engagement beats" block in sN.md — see the standing checklist after the DoD below. Mermaid diagrams in README, docs/api.md, labs/s3, labs/s4, and s0–s4 recording plans |
+| Last completed milestone | **M6 (S6)** — observability: hand-rolled metrics core (`metrics/` — Histogram = bucket array w/ calibrated ladder {1..75,100,120,150,200,250..10000}ms, Metrics registry rendering Prometheus text 0.0.4, HttpMetrics = RED per matched-route-PATTERN w/ `unmatched` collapse, QueueGauges = DB-derived gauges refreshed on the SWEEPER'S tick never at scrape — /metrics reads memory only, survives drain, joined ops allowlists in App.isOpsPath + ApiV1ContractIT); pool gauges off Hikari MXBean; worker liveness gauges (`worker_last_run_age_seconds{worker}`); `webhook_deliveries_total{outcome}` + sweeper counters. Trace across the async boundary (V8 `outbox.correlation_id`): enqueue stamps MDC id, worker re-enters it in MDC + sends `X-Correlation-Id` header, sweeper stamps `sweep-<hex>` per pass, partner-sink logs/stores it, delivery success now logs a line. Compose profile `obs`: Prometheus :9092 (scrapes app 5s) + Grafana :3001 (anonymous admin, provisioned datasource + 12-panel dashboard: RED/saturation/async rows) — labs/obs/. labs/s6/: incident.sh + find_webhook.sh + README. NO new config keys, NO new Java deps. Captured live: before = 0 duration lines in logs + psql archaeology; bucket-ladder lie (first ladder read p95 242.5ms vs k6 116.4 — all 600 bookings in one 100→250 bucket; recalibrated → server p50 112.5 vs k6 111.8); incident = 436 pending/oldest 87s/deliveries flipped to retried while booking p95 116ms FLAT 0/6,328; 3AM drill 0.604s. Baseline 116.39ms (S5: 114.9 — overhead within noise). **61 tests green, gauntlet 13/13** (new: S6 vanished webhook). Recording plan `stations/s6.md` |
+| (prior) M5 | **M5 (S5)** — holds (V6: ACTIVE/CONFIRMED/RELEASED/EXPIRED lifecycle, `uq_hold_seats_seat`, seats gain HELD, guarded `markSold`, capacity counts sold+held on both paths; POST holds / POST holds/{id}/confirm / DELETE holds; confirm = row-locked vet → PENDING attach → charge → ATOMIC ownership transfer; decline keeps the hold; naturally idempotent via hold state; codes SEAT_ALREADY_HELD/HOLD_NOT_ACTIVE/CONFIRM_IN_FLIGHT, 18 total) + the second clock (`background/Sweeper`: hold expiry + reconciliation of stale PENDING bookings against payment-sim's new charge ledger `GET /charges/{ref}` — closes registry #4 AND #5; `background/OutboxWorker`) + transactional outbox webhooks (V7: row per event×webhook, INSERT..SELECT in ALL THREE settle sites, claim-with-lease FOR UPDATE SKIP LOCKED, HMAC-SHA256 signatures, exponential backoff → DEAD past budget; `labs/partner-sink` compose service with latency/fail knobs, NO app depends_on). 7 new config keys. Workers wired in CompositionRoot, STARTED only by main() — tests drive runOnce(). Breaks captured live: gateway@2s → booking p95 2.0s + 151 PENDING pinning 219 seats; inline webhook (TEMP code, in s5.md appendix only) → 2.99s bookings + 589ms availability (pool starvation) + rolled-back settles on sink death; outbox + same slow sink → 123.7ms; restart w/ backlog → 0 lost. **51 tests green, gauntlet 12/12.** Recording plan `stations/s5.md` |
+| Next milestone | **M7 (S7)** — not started |
+| Git | tags `s0`–`s5` exist (s5 = commit 3db6d73 on `master`); M6 work uncommitted — commit + tag `s6` as THREE commits (A = metrics core + /metrics, B = V8 trace across the async boundary, C = obs profile + labs/obs + labs/s6; see s6.md). No TEMP blocks this station; the bucket-ladder-lie demo is a revert exercise documented in s6.md §7 + student step 5 |
+| Compose stack | postgres + payment-sim (runtime `/admin/knobs` + charge-lookup ledger) + partner-sink (Node, HMAC-verifying webhook receiver w/ knobs, logs correlation ids) + app; profile `obs` adds prometheus (:9092) + grafana (:3001, provisioned dashboard); V8 catalog; background: sweeper 5s, outbox worker 500ms. Host quirk: 3000 squatted by a local node process → grafana published on 3001 |
+| Baseline numbers | S6 2m run: booking p95 116.39ms, availability 14.29ms, 0/8,429 failures — WITH full RED histograms on every request + 5s Prometheus scrapes (S5 was 114.9/13.3: overhead within noise). Earlier numbers preserved in each station's file |
+| Engagement layer | `SCOREBOARD.md` (road map w/ S8 boss + rows S0–S6 + design-review lines) and `labs/gauntlet/gauntlet.sh` (**13 weapons, verified 13/13 green**; S5 weapons take ~35s of waits, S6 weapon needs partner-sink healthy). Every future milestone: add weapon + scoreboard row + "Engagement beats" block in sN.md — see the standing checklist after the DoD below. Mermaid diagrams in README, docs/api.md, labs/s3, labs/s4, and s0–s4 recording plans |
 
 **The project in one paragraph.** Event-ticketing backend for a system-design course:
 Java 21, Javalin 6, JDBI 3 + HikariCP, Flyway, PostgreSQL 16, Gradle (Kotlin DSL),
@@ -47,16 +47,19 @@ ErrorMapper, CorrelationId), `service` (EventService, BookingService + domain
 exceptions), `repository` (Event/Seat/Section/Booking/Organizer), `domain` (records),
 `config`, `bootstrap`, `ops` (health/ready, RequestTracker drain), `seed/SeedMain`.
 Migrations in `src/main/resources/db/migration/` (V1 schema, V2 venue templates,
-V3 booking integrity, V4 partners, V5 idempotency keys, V6 holds, V7 outbox+webhooks
-— never edit old ones, Flyway checksums). Packages: `idempotency/`, `background/`
-(Sweeper + OutboxWorker — wired in CompositionRoot, started ONLY by main()),
-`auth/BearerAuth`+`Tokens`. Tests in `src/test/java/` (BookingFlowIT, ApiV1ContractIT,
-IdempotencyIT, PartnerAuthIT, HoldFlowIT, ReconciliationIT, OutboxIT, VenueTemplateIT,
-LastSeatRaceIT, AvailabilityRepositoryIT, ErrorCatalogContractTest + TestDatabase/
-TestPaymentSim/Fixtures — 51 tests, all green). Load: `k6/`. Labs: `labs/s1..s5`,
-`labs/partner-sim`, `labs/partner-sink` (compose webhook receiver), `labs/gauntlet`.
+V3 booking integrity, V4 partners, V5 idempotency keys, V6 holds, V7 outbox+webhooks,
+V8 outbox correlation_id — never edit old ones, Flyway checksums). Packages:
+`idempotency/`, `background/` (Sweeper + OutboxWorker — wired in CompositionRoot,
+started ONLY by main()), `auth/BearerAuth`+`Tokens`, `metrics/` (Histogram, Metrics,
+HttpMetrics, QueueGauges — hand-rolled, no Micrometer). Tests in `src/test/java/`
+(BookingFlowIT, ApiV1ContractIT, IdempotencyIT, PartnerAuthIT, HoldFlowIT,
+ReconciliationIT, OutboxIT, MetricsIT, MetricsTest, VenueTemplateIT, LastSeatRaceIT,
+AvailabilityRepositoryIT, ErrorCatalogContractTest + TestDatabase/TestPaymentSim/
+Fixtures — 61 tests, all green). Load: `k6/`. Labs: `labs/s1..s6`, `labs/obs`
+(prometheus config + grafana provisioning + dashboard json), `labs/partner-sim`,
+`labs/partner-sink` (compose webhook receiver), `labs/gauntlet`.
 Docs: `README.md`, `docs/api.md` (18-code catalog, enforced), `docs/security.md`,
-`SCOREBOARD.md`, `stations/toc.md`, `stations/sN.md` (s0–s5 exist), this file.
+`SCOREBOARD.md`, `stations/toc.md`, `stations/sN.md` (s0–s6 exist), this file.
 Endpoint list and config-property table live in the README — trust them.
 
 **Commands.**
@@ -382,9 +385,23 @@ expectations: expiry + reclamation).
 
 ---
 
-## M6 (S6) — Flying blind → instrumented
+## M6 (S6) — Flying blind → instrumented ✅ DONE (tag `s6` to be created — see status board)
 
-**Scope:** RED metrics + one trace that crosses the async boundary. Answer the two
+Built and verified; decisions vs the original spec, documented in s6.md: hand-rolled
+metrics chosen over micrometer (decide-at-build resolved: the mechanism IS the lesson;
+Micrometer/OTel named as the production door), NO new dependency and NO new config
+keys; DB-derived gauges refreshed on the sweeper's tick, never at scrape time
+(/metrics reads memory only — dashboard stays alive under pool starvation); trace
+propagation via V8 outbox.correlation_id (stored with the intent — 'context that
+must survive a queue is stored in the queue'), not OTel; bucket ladder CALIBRATED
+to the workload after the captured miscalibration incident (first ladder read p95
+242.5ms vs k6's 116.4 — kept as the station's war story + student exercise 5).
+Acceptance met: dashboard answers rate/p95/errors/outbox depth+age at a glance
+during a k6 run (incident drill recorded: 436 pending/oldest 87s, booking p95 flat
+116ms); the S5 question answered in 0.604s via find_webhook.sh; overhead within
+noise (116.39 vs 114.9ms). Grafana on :3001 (host 3000 squatted), Prometheus :9092.
+
+**Scope (original):** RED metrics + one trace that crosses the async boundary. Answer the two
 questions S5 made unanswerable.
 
 **Work:**

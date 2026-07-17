@@ -70,10 +70,12 @@ createServer(async (req, res) => {
     }
 
     const deliveryId = req.headers['x-webhook-delivery'];
+    const correlationId = req.headers['x-correlation-id'] || null;
     const duplicate = seenDeliveries.has(deliveryId);
     seenDeliveries.add(deliveryId);
-    received.push({ deliveryId, duplicate, event: JSON.parse(body), receivedAt: new Date().toISOString() });
-    console.log(`webhook accepted: delivery=${deliveryId}${duplicate ? ' (DUPLICATE — deduped by id)' : ''} ${body}`);
+    received.push({ deliveryId, correlationId, duplicate, event: JSON.parse(body), receivedAt: new Date().toISOString() });
+    // the correlation id in OUR logs is the sender's trace crossing into this service
+    console.log(`webhook accepted: delivery=${deliveryId} correlationId=${correlationId}${duplicate ? ' (DUPLICATE — deduped by id)' : ''} ${body}`);
     return respond(res, 200, { ok: true, duplicate });
   }
 

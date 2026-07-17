@@ -1,0 +1,10 @@
+# Provisioned dashboard loader: anything in /var/lib/grafana/dashboards appears
+# in Grafana at boot. The dashboard itself is versioned JSON in this repo.
+apiVersion: 1
+
+providers:
+  - name: ticketing
+    type: file
+    updateIntervalSeconds: 10
+    options:
+      path: /var/lib/grafana/dashboards

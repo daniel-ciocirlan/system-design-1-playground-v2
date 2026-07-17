@@ -12,6 +12,8 @@ import com.rockthecode.ticketing.config.AppConfig;
 import com.rockthecode.ticketing.idempotency.DbIdempotencyStore;
 import com.rockthecode.ticketing.idempotency.IdempotencyStore;
 import com.rockthecode.ticketing.idempotency.InMemoryIdempotencyStore;
+import com.rockthecode.ticketing.metrics.Metrics;
+import com.rockthecode.ticketing.metrics.QueueGauges;
 import com.rockthecode.ticketing.http.AuthController;
 import com.rockthecode.ticketing.http.BookingController;
 import com.rockthecode.ticketing.http.EventController;
@@ -58,6 +60,7 @@ public final class CompositionRoot implements AutoCloseable {
 
     private final HikariDataSource dataSource;
     private final Jdbi jdbi;
+    private final Metrics metrics;
     private final ObjectMapper objectMapper;
     private final RequestTracker requestTracker;
     private final SessionStore sessionStore;
@@ -75,6 +78,7 @@ public final class CompositionRoot implements AutoCloseable {
         HikariDataSource dataSource = createPool(config);
         migrate(dataSource);
         Jdbi jdbi = Jdbi.create(dataSource);
+        Metrics metrics = createMetrics(dataSource, config);
         ObjectMapper objectMapper = createObjectMapper();
         RequestTracker requestTracker = new RequestTracker();
         SessionStore sessionStore = new SessionStore();
@@ -113,13 +117,15 @@ public final class CompositionRoot implements AutoCloseable {
         HoldService holdService = new HoldService(jdbi, eventRepository, seatRepository,
                 sectionRepository, holdRepository, claimIsolation,
                 java.time.Duration.ofSeconds(config.holdsTtlSeconds()), config.sweeperBatchSize());
-        WebhookDeliveryService webhookDelivery = new WebhookDeliveryService(jdbi, outboxRepository,
+        WebhookDeliveryService webhookDelivery = new WebhookDeliveryService(jdbi, outboxRepository, metrics,
                 config.sweeperBatchSize(), config.outboxRetryBaseMs(), config.outboxMaxAttempts());
 
         // --- the second clock: background work, built where you can see it ---
-        Sweeper sweeper = new Sweeper(holdService, bookingService,
+        QueueGauges queueGauges = new QueueGauges(jdbi, outboxRepository, holdRepository,
+                bookingRepository, metrics);
+        Sweeper sweeper = new Sweeper(holdService, bookingService, metrics, queueGauges,
                 config.sweeperIntervalMs(), config.sweeperReconcileAfterMs(), config.sweeperBatchSize());
-        OutboxWorker outboxWorker = new OutboxWorker(webhookDelivery, config.outboxPollIntervalMs());
+        OutboxWorker outboxWorker = new OutboxWorker(webhookDelivery, metrics, config.outboxPollIntervalMs());
 
         // --- http handlers ---
         AuthController authController =
@@ -132,9 +138,29 @@ public final class CompositionRoot implements AutoCloseable {
         OrganizerController organizerController = new OrganizerController(eventService);
         HealthController healthController = new HealthController(dataSource, requestTracker);
 
-        return new CompositionRoot(dataSource, jdbi, objectMapper, requestTracker, sessionStore,
+        return new CompositionRoot(dataSource, jdbi, metrics, objectMapper, requestTracker, sessionStore,
                 authController, eventController, bookingController, holdController,
                 organizerController, healthController, sweeper, outboxWorker);
+    }
+
+    /**
+     * The registry plus the gauges that are free to read: the pool's own live
+     * counters (via Hikari's MXBean — a supplier call, no query). Saturation lives
+     * here: active pinned at max + waiting > 0 IS the "everything is slow" smoking gun.
+     */
+    private static Metrics createMetrics(HikariDataSource dataSource, AppConfig config) {
+        Metrics metrics = new Metrics();
+        metrics.describe("db_pool_connections", "Pooled DB connections by state");
+        metrics.gauge("db_pool_connections",
+                () -> dataSource.getHikariPoolMXBean().getActiveConnections(), "state", "active");
+        metrics.gauge("db_pool_connections",
+                () -> dataSource.getHikariPoolMXBean().getIdleConnections(), "state", "idle");
+        metrics.describe("db_pool_waiting_threads", "Requests parked waiting for a pooled connection");
+        metrics.gauge("db_pool_waiting_threads",
+                () -> dataSource.getHikariPoolMXBean().getThreadsAwaitingConnection());
+        metrics.describe("db_pool_max_connections", "Configured pool ceiling (db.pool-size)");
+        metrics.gauge("db_pool_max_connections", config::dbPoolSize);
+        return metrics;
     }
 
     private static HikariDataSource createPool(AppConfig config) {
@@ -175,7 +201,7 @@ public final class CompositionRoot implements AutoCloseable {
                 .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
     }
 
-    private CompositionRoot(HikariDataSource dataSource, Jdbi jdbi, ObjectMapper objectMapper,
+    private CompositionRoot(HikariDataSource dataSource, Jdbi jdbi, Metrics metrics, ObjectMapper objectMapper,
                             RequestTracker requestTracker, SessionStore sessionStore,
                             AuthController authController, EventController eventController,
                             BookingController bookingController, HoldController holdController,
@@ -183,6 +209,7 @@ public final class CompositionRoot implements AutoCloseable {
                             HealthController healthController, Sweeper sweeper, OutboxWorker outboxWorker) {
         this.dataSource = dataSource;
         this.jdbi = jdbi;
+        this.metrics = metrics;
         this.objectMapper = objectMapper;
         this.requestTracker = requestTracker;
         this.sessionStore = sessionStore;
@@ -206,6 +233,10 @@ public final class CompositionRoot implements AutoCloseable {
 
     public Jdbi jdbi() {
         return jdbi;
+    }
+
+    public Metrics metrics() {
+        return metrics;
     }
 
     public ObjectMapper objectMapper() {

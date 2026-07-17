@@ -581,7 +581,11 @@ public final class BookingService {
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("could not serialize webhook payload", e);
         }
-        outbox.insertForAllWebhooks(handle, "booking.created", payload);
+        // the trace thread crosses the async boundary here: whatever id this thread is
+        // logging under (a request's, or a sweep pass's) is stamped onto the row, so
+        // the eventual delivery can log — and send — the same id
+        outbox.insertForAllWebhooks(handle, "booking.created", payload,
+                org.slf4j.MDC.get("correlationId"));
     }
 
     /** A reconciled success also completes its idempotency key: retries replay it from now on. */

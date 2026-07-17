@@ -163,6 +163,10 @@ shared secret; verify it before trusting the payload. Delivery is **at-least-onc
 with exponential backoff: dedupe on `X-Webhook-Delivery`. Respond 2xx to
 acknowledge; anything else is retried.
 
+Deliveries also carry `X-Correlation-Id`: the trace id of the request that created
+the event (the same id that request's response carried). Log it — when you ask us
+"where is our webhook?", that id is the fastest possible answer, on both sides.
+
 ## Errors
 
 Every non-2xx response has the same envelope:

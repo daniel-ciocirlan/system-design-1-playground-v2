@@ -5,6 +5,7 @@ import com.rockthecode.ticketing.config.AppConfig;
 import com.rockthecode.ticketing.config.InvalidConfigException;
 import com.rockthecode.ticketing.http.CorrelationId;
 import com.rockthecode.ticketing.http.ErrorMapper;
+import com.rockthecode.ticketing.metrics.HttpMetrics;
 import com.rockthecode.ticketing.ops.RequestTracker;
 import com.rockthecode.ticketing.ops.ShutdownInProgressException;
 import io.javalin.Javalin;
@@ -79,8 +80,9 @@ public final class App {
         });
 
         // Filter order matters and is explicit: correlation id first (so every later
-        // log line carries it), then the in-flight tracker.
+        // log line carries it), then request metrics, then the in-flight tracker.
         CorrelationId.install(server);
+        HttpMetrics.install(server, root.metrics());
         server.before(ctx -> {
             if (tracker.isDraining() && !isOpsPath(ctx.path())) {
                 throw new ShutdownInProgressException();
@@ -99,6 +101,11 @@ public final class App {
         // contract doesn't evolve with the product API.
         server.get("/health", root.healthController()::health);
         server.get("/ready", root.healthController()::ready);
+        // why: /metrics renders from MEMORY only — a scrape must never borrow the
+        // resources it reports on, or the dashboard goes blind exactly under saturation
+        server.get("/metrics", ctx -> ctx
+                .contentType("text/plain; version=0.0.4; charset=utf-8")
+                .result(root.metrics().render()));
 
         // The consumer-facing API lives under /v1 — the version is part of the
         // contract, promised in the path where no client can consume it by accident.
@@ -119,7 +126,8 @@ public final class App {
     }
 
     private static boolean isOpsPath(String path) {
-        return path.equals("/health") || path.equals("/ready");
+        // /metrics stays up through a drain — shutdown is exactly when you're watching
+        return path.equals("/health") || path.equals("/ready") || path.equals("/metrics");
     }
 
     // why: log.level lives in the config file, which logback can't read on its own —

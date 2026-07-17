@@ -1,0 +1,12 @@
+# Provisioned datasource: Grafana boots already pointed at Prometheus — no
+# clicking through setup screens on camera.
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false

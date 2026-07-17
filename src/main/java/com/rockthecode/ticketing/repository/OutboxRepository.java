@@ -7,21 +7,23 @@ import java.util.List;
 /** SQL only; executes against the handle it is given. */
 public final class OutboxRepository {
 
-    /** One claimed delivery: the event plus where (and how, signed) it goes. */
+    /** One claimed delivery: the event plus where (and how, signed) it goes — and whose trace it belongs to. */
     public record Delivery(long id, String eventType, String payload, int attempts,
-                           String url, String secret) {}
+                           String url, String secret, String correlationId) {}
 
     /**
      * Fan-out at write time: one outbox row per registered webhook, inserted in the
      * CALLER'S transaction — that is the entire outbox pattern in one statement.
+     * The correlation id rides along so the eventual delivery can join its trace.
      */
-    public int insertForAllWebhooks(Handle handle, String eventType, String payload) {
+    public int insertForAllWebhooks(Handle handle, String eventType, String payload, String correlationId) {
         return handle.createUpdate("""
-                        insert into outbox (event_type, payload, webhook_id)
-                        select :eventType, :payload, id from partner_webhooks
+                        insert into outbox (event_type, payload, webhook_id, correlation_id)
+                        select :eventType, :payload, id, :correlationId from partner_webhooks
                         """)
                 .bind("eventType", eventType)
                 .bind("payload", payload)
+                .bind("correlationId", correlationId)
                 .execute();
     }
 
@@ -44,9 +46,9 @@ public final class OutboxRepository {
                             set attempts = attempts + 1,
                                 next_attempt_at = now() + make_interval(secs => :lease)
                             where id in (select id from due)
-                            returning id, event_type, payload, attempts, webhook_id
+                            returning id, event_type, payload, attempts, webhook_id, correlation_id
                         )
-                        select c.id, c.event_type, c.payload, c.attempts, w.url, w.secret
+                        select c.id, c.event_type, c.payload, c.attempts, c.correlation_id, w.url, w.secret
                         from claimed c
                         join partner_webhooks w on w.id = c.webhook_id
                         order by c.id
@@ -59,8 +61,24 @@ public final class OutboxRepository {
                         rs.getString("payload"),
                         rs.getInt("attempts"),
                         rs.getString("url"),
-                        rs.getString("secret")))
+                        rs.getString("secret"),
+                        rs.getString("correlation_id")))
                 .list();
+    }
+
+    /** Queue health in one query: depth, dead count, and how stale the head is. */
+    public record Stats(long pending, long dead, long oldestPendingAgeSeconds) {}
+
+    public Stats stats(Handle handle) {
+        return handle.createQuery("""
+                        select count(*) filter (where status = 'PENDING') as pending,
+                               count(*) filter (where status = 'DEAD') as dead,
+                               coalesce(round(extract(epoch from
+                                   now() - min(created_at) filter (where status = 'PENDING'))), 0) as oldest_age
+                        from outbox
+                        """)
+                .map((rs, ctx) -> new Stats(rs.getLong("pending"), rs.getLong("dead"), rs.getLong("oldest_age")))
+                .one();
     }
 
     public void markDelivered(Handle handle, long id) {

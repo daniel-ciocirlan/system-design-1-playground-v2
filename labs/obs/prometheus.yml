@@ -1,0 +1,12 @@
+# Prometheus pulls /metrics from the app every 5s. That's the entire integration:
+# the app never talks to Prometheus, never buffers, never retries — it just answers
+# a GET from memory. If Prometheus dies, the app doesn't notice.
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: ticketing
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["app:8080"]

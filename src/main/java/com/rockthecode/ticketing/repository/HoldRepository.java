@@ -133,6 +133,14 @@ public final class HoldRepository {
                 .list();
     }
 
+    /** Live holds — the "how much inventory is currently spoken for?" gauge. */
+    public long countActive(Handle handle) {
+        return handle.createQuery(
+                        "select count(*) from holds where status = 'ACTIVE' and expires_at > now()")
+                .mapTo(Long.class)
+                .one();
+    }
+
     public record StandingLine(long sectionId, int quantity, int priceMinorUnits) {
         public StandingOrder asOrder() {
             return new StandingOrder(sectionId, quantity);

@@ -1,10 +1,12 @@
 package com.rockthecode.ticketing.service;
 
 import com.rockthecode.ticketing.auth.Tokens;
+import com.rockthecode.ticketing.metrics.Metrics;
 import com.rockthecode.ticketing.repository.OutboxRepository;
 import org.jdbi.v3.core.Jdbi;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -27,19 +29,22 @@ public final class WebhookDeliveryService {
 
     private final Jdbi jdbi;
     private final OutboxRepository outbox;
+    private final Metrics metrics;
     private final HttpClient http;
     private final int batchSize;
     private final long retryBaseMs;
     private final int maxAttempts;
 
-    public WebhookDeliveryService(Jdbi jdbi, OutboxRepository outbox,
+    public WebhookDeliveryService(Jdbi jdbi, OutboxRepository outbox, Metrics metrics,
                                   int batchSize, long retryBaseMs, int maxAttempts) {
         this.jdbi = jdbi;
         this.outbox = outbox;
+        this.metrics = metrics;
         this.http = HttpClient.newBuilder().connectTimeout(POST_TIMEOUT).build();
         this.batchSize = batchSize;
         this.retryBaseMs = retryBaseMs;
         this.maxAttempts = maxAttempts;
+        metrics.describe("webhook_deliveries_total", "Webhook delivery attempts by outcome");
     }
 
     /** One drain pass: deliver every due row once. Returns deliveries that succeeded. */
@@ -48,24 +53,43 @@ public final class WebhookDeliveryService {
                 outbox.claimDue(handle, batchSize, POST_TIMEOUT.toSeconds() + 5));
         int delivered = 0;
         for (OutboxRepository.Delivery delivery : due) {
-            boolean ok = post(delivery);
-            if (ok) {
-                jdbi.useHandle(handle -> outbox.markDelivered(handle, delivery.id()));
-                delivered++;
-            } else {
-                boolean dead = delivery.attempts() >= maxAttempts;
-                long backoffMs = Math.min(MAX_BACKOFF_MS, retryBaseMs << Math.min(20, delivery.attempts() - 1));
-                jdbi.useHandle(handle -> outbox.recordFailure(handle, delivery.id(), backoffMs, dead));
-                if (dead) {
-                    log.error("webhook delivery {} DEAD after {} attempts (url={})",
-                            delivery.id(), delivery.attempts(), delivery.url());
-                } else {
-                    log.warn("webhook delivery {} failed (attempt {}); retrying in {}ms",
-                            delivery.id(), delivery.attempts(), backoffMs);
+            // the worker joins the originating request's trace for the duration of
+            // this delivery: its log lines grep together with the request's
+            if (delivery.correlationId() != null) {
+                MDC.put("correlationId", delivery.correlationId());
+            }
+            try {
+                if (deliverOne(delivery)) {
+                    delivered++;
                 }
+            } finally {
+                MDC.remove("correlationId");
             }
         }
         return delivered;
+    }
+
+    private boolean deliverOne(OutboxRepository.Delivery delivery) {
+        boolean ok = post(delivery);
+        if (ok) {
+            jdbi.useHandle(handle -> outbox.markDelivered(handle, delivery.id()));
+            metrics.increment("webhook_deliveries_total", "outcome", "delivered");
+            log.info("webhook delivery {} delivered (attempt {}, url={})",
+                    delivery.id(), delivery.attempts(), delivery.url());
+            return true;
+        }
+        boolean dead = delivery.attempts() >= maxAttempts;
+        long backoffMs = Math.min(MAX_BACKOFF_MS, retryBaseMs << Math.min(20, delivery.attempts() - 1));
+        jdbi.useHandle(handle -> outbox.recordFailure(handle, delivery.id(), backoffMs, dead));
+        metrics.increment("webhook_deliveries_total", "outcome", dead ? "dead" : "retried");
+        if (dead) {
+            log.error("webhook delivery {} DEAD after {} attempts (url={})",
+                    delivery.id(), delivery.attempts(), delivery.url());
+        } else {
+            log.warn("webhook delivery {} failed (attempt {}); retrying in {}ms",
+                    delivery.id(), delivery.attempts(), backoffMs);
+        }
+        return false;
     }
 
     private boolean post(OutboxRepository.Delivery delivery) {
@@ -73,15 +97,19 @@ public final class WebhookDeliveryService {
             // the signature proves both sender identity and payload integrity — the
             // receiver recomputes the HMAC with the shared secret and compares
             String signature = Tokens.hmacSha256Hex(delivery.secret(), delivery.payload());
-            HttpRequest request = HttpRequest.newBuilder(URI.create(delivery.url()))
+            HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(delivery.url()))
                     .header("Content-Type", "application/json")
                     .header("X-Webhook-Event", delivery.eventType())
                     .header("X-Webhook-Delivery", String.valueOf(delivery.id()))
                     .header("X-Webhook-Signature", "sha256=" + signature)
                     .timeout(POST_TIMEOUT)
-                    .POST(HttpRequest.BodyPublishers.ofString(delivery.payload()))
-                    .build();
-            HttpResponse<Void> response = http.send(request, HttpResponse.BodyHandlers.discarding());
+                    .POST(HttpRequest.BodyPublishers.ofString(delivery.payload()));
+            if (delivery.correlationId() != null) {
+                // the partner's logs can now join the same trace — the id crosses
+                // service boundaries exactly the way the inbound header brought it in
+                request.header("X-Correlation-Id", delivery.correlationId());
+            }
+            HttpResponse<Void> response = http.send(request.build(), HttpResponse.BodyHandlers.discarding());
             return response.statusCode() >= 200 && response.statusCode() < 300;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

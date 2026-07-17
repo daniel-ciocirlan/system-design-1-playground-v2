@@ -1,8 +1,11 @@
 package com.rockthecode.ticketing.background;
 
+import com.rockthecode.ticketing.metrics.Metrics;
 import com.rockthecode.ticketing.service.WebhookDeliveryService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * The outbox's pulse: poll, deliver, sleep. Same visible-machinery philosophy as
@@ -14,13 +17,16 @@ public final class OutboxWorker {
 
     private final WebhookDeliveryService delivery;
     private final long pollIntervalMs;
+    private final AtomicLong lastRunEpochMs = new AtomicLong(System.currentTimeMillis());
 
     private volatile boolean running;
     private Thread thread;
 
-    public OutboxWorker(WebhookDeliveryService delivery, long pollIntervalMs) {
+    public OutboxWorker(WebhookDeliveryService delivery, Metrics metrics, long pollIntervalMs) {
         this.delivery = delivery;
         this.pollIntervalMs = pollIntervalMs;
+        metrics.gauge("worker_last_run_age_seconds",
+                () -> (System.currentTimeMillis() - lastRunEpochMs.get()) / 1000, "worker", "outbox");
     }
 
     public void start() {
@@ -44,7 +50,9 @@ public final class OutboxWorker {
 
     /** One drain pass, callable directly (tests, demos). */
     public int runOnce() {
-        return delivery.deliverDueBatch();
+        int delivered = delivery.deliverDueBatch();
+        lastRunEpochMs.set(System.currentTimeMillis());
+        return delivered;
     }
 
     public void stop() {

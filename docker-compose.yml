@@ -69,6 +69,33 @@ services:
     # give SIGTERM time to drain in-flight requests before compose sends SIGKILL
     stop_grace_period: 15s
 
+  # --- observability (profile "obs": docker compose --profile obs up -d) --------
+  # New infrastructure enters through compose, visibly: Prometheus PULLS /metrics
+  # every 5s; Grafana boots pre-provisioned with the one dashboard. The app has no
+  # dependency on either — kill them both and nothing about ticket sales changes.
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    profiles: ["obs"]
+    volumes:
+      - ./labs/obs/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9092:9090"   # host 9090 belongs to payment-sim
+
+  grafana:
+    image: grafana/grafana:11.1.0
+    profiles: ["obs"]
+    environment:
+      # demo-grade: no login screen between the incident and the graph
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Admin"
+    volumes:
+      - ./labs/obs/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./labs/obs/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3001:3000"   # 3000 is a popular squat on dev machines
+    depends_on:
+      - prometheus
+
   k6:
     image: grafana/k6:0.57.0
     profiles: ["load"]
