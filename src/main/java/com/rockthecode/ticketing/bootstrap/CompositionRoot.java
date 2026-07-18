@@ -40,6 +40,7 @@ import com.rockthecode.ticketing.service.HoldService;
 import com.rockthecode.ticketing.service.WebhookDeliveryService;
 import com.rockthecode.ticketing.tenancy.TenantDatasources;
 import com.rockthecode.ticketing.tenancy.TenantDirectory;
+import com.rockthecode.ticketing.tenancy.TenantThrottle;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import org.flywaydb.core.Flyway;
@@ -104,6 +105,7 @@ public final class CompositionRoot implements AutoCloseable {
         TenantDirectory tenantDirectory = new TenantDirectory(readRouter, metrics);
         TenantDatasources tenantDatasources = new TenantDatasources(jdbi, tenantDirectory,
                 config.tenantRoutes(), config.dbUser(), config.dbPassword(), config.dbConnectionTimeoutMs());
+        TenantThrottle tenantThrottle = new TenantThrottle(tenantDirectory, metrics, config.tenantMaxRps());
         ObjectMapper objectMapper = createObjectMapper();
         RequestTracker requestTracker = new RequestTracker();
         PaymentGateway paymentGateway =
@@ -158,11 +160,11 @@ public final class CompositionRoot implements AutoCloseable {
         // --- http handlers ---
         AuthController authController =
                 new AuthController(jdbi, customerRepository, sessionStore, bearerAuth, objectMapper);
-        EventController eventController = new EventController(eventService, tenantDirectory);
+        EventController eventController = new EventController(eventService, tenantThrottle);
         BookingController bookingController =
-                new BookingController(bookingService, bearerAuth, readRouter, tenantDirectory, objectMapper);
+                new BookingController(bookingService, bearerAuth, readRouter, tenantThrottle, objectMapper);
         HoldController holdController =
-                new HoldController(holdService, bookingService, bearerAuth, readRouter, tenantDirectory, objectMapper);
+                new HoldController(holdService, bookingService, bearerAuth, readRouter, tenantThrottle, objectMapper);
         OrganizerController organizerController = new OrganizerController(eventService);
         HealthController healthController = new HealthController(dataSource, requestTracker);
 

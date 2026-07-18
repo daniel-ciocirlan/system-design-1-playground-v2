@@ -61,7 +61,7 @@ class TenantRoutingIT {
 
         AppConfig config = new AppConfig(shared.getJdbcUrl(), shared.getUsername(), shared.getPassword(),
                 4, 5_000, 1_000, null, 10, "primary", null, 30,
-                Map.of(tenantOrgId, tenantPg.getJdbcUrl()),
+                Map.of(tenantOrgId, tenantPg.getJdbcUrl()), 250,
                 0, "INFO", TestPaymentSim.baseUrl(), 1_000, "READ_COMMITTED",
                 300, 60_000, 100, 1_000, 60_000, 50, 3);
         root = CompositionRoot.create(config); // boots + flyway-migrates the tenant DB too

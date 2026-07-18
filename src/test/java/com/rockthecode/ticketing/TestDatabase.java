@@ -30,6 +30,7 @@ public final class TestDatabase {
                 null, 10, "primary", // no replica: routed reads all hit the one container
                 null, 30,            // no cache: every read misses through
                 java.util.Map.of(),  // no extracted tenants
+                250,
                 0, "INFO", paymentBaseUrl, 1_000, "READ_COMMITTED",
                 300, 60_000, 100, 1_000, 60_000, 50, 3);
     }

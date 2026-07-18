@@ -5,7 +5,7 @@ import com.rockthecode.ticketing.domain.Event;
 import com.rockthecode.ticketing.http.dto.EventPage;
 import com.rockthecode.ticketing.service.EventService;
 import com.rockthecode.ticketing.service.ValidationException;
-import com.rockthecode.ticketing.tenancy.TenantDirectory;
+import com.rockthecode.ticketing.tenancy.TenantThrottle;
 import io.javalin.http.Context;
 
 /**
@@ -16,11 +16,11 @@ import io.javalin.http.Context;
 public final class EventController {
 
     private final EventService events;
-    private final TenantDirectory tenants;
+    private final TenantThrottle throttle;
 
-    public EventController(EventService events, TenantDirectory tenants) {
+    public EventController(EventService events, TenantThrottle throttle) {
         this.events = events;
-        this.tenants = tenants;
+        this.throttle = throttle;
     }
 
     public void list(Context ctx) {
@@ -53,14 +53,14 @@ public final class EventController {
     // reads (S10), and what the cache stores is the response representation
     public void detail(Context ctx) {
         long eventId = Params.pathLong(ctx, "id");
-        tenants.tagRequest(eventId);
+        throttle.admit(ctx, eventId);
         ctx.contentType("application/json")
                 .result(events.getEventJson(eventId, ctx.header(ReadRouter.TOKEN_HEADER)));
     }
 
     public void availability(Context ctx) {
         long eventId = Params.pathLong(ctx, "id");
-        tenants.tagRequest(eventId);
+        throttle.admit(ctx, eventId);
         ctx.contentType("application/json")
                 .result(events.getAvailabilityJson(eventId, ctx.header(ReadRouter.TOKEN_HEADER)));
     }

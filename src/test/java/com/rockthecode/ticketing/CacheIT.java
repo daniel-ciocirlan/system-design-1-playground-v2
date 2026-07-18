@@ -52,7 +52,7 @@ class CacheIT {
         AppConfig config = new AppConfig(pg.getJdbcUrl(), pg.getUsername(), pg.getPassword(),
                 4, 5_000, 1_000, null, 10, "primary",
                 "redis://" + redis.getHost() + ":" + redis.getMappedPort(6379), 30,
-                java.util.Map.of(),
+                java.util.Map.of(), 250,
                 0, "INFO", TestPaymentSim.baseUrl(), 1_000, "READ_COMMITTED",
                 300, 60_000, 100, 1_000, 60_000, 50, 3);
         root = CompositionRoot.create(config);

@@ -210,6 +210,7 @@ status like the closest generic one).
 | `BOOKING_CONFLICT` | 409 | another booking raced yours; nothing was charged — safe to retry |
 | `IDEMPOTENCY_KEY_IN_FLIGHT` | 409 | the original request with this key is still executing; retry to collect its result |
 | `IDEMPOTENCY_KEY_REUSE` | 422 | this key was already used for a different request; keys are per-intent |
+| `TENANT_OVER_CAPACITY` | 429 | this event's organizer is over their request-rate budget; honor `Retry-After` — other organizers' events are unaffected |
 | `INTERNAL_ERROR` | 500 | unexpected server fault; report the `traceId` |
 | `PAYMENT_UNAVAILABLE` | 502 | payment gateway unreachable; the booking was not confirmed |
 | `SHUTTING_DOWN` | 503 | the instance is draining for shutdown; retry against the pool |

@@ -29,6 +29,7 @@ public record AppConfig(
         String cacheUrl,
         int cacheTtlSeconds,
         Map<Long, String> tenantRoutes,
+        int tenantMaxRps,
         int httpPort,
         String logLevel,
         String paymentBaseUrl,
@@ -132,6 +133,14 @@ public record AppConfig(
             }
         }
 
+        // per-tenant admission control (S11): the sustained event-scoped request
+        // RATE any single tenant may put on the shared app tier (burst = 2x).
+        // Excess is shed with a 429 — one tenant's stampede must cost that
+        // tenant, not everyone's p99. A rate, not a concurrency cap: the
+        // measured storm was fast-failing requests, and a concurrency cap
+        // bounds residency, not rate (tried, measured, insufficient).
+        int tenantMaxRps = intProp(properties, "tenant.max-rps", 250, 1, 100_000, errors);
+
         int httpPort = intProp(properties, "http.port", 8080, 1, 65_535, errors);
 
         String logLevel = properties.getProperty("log.level", "INFO").trim().toUpperCase();
@@ -169,7 +178,7 @@ public record AppConfig(
         return new AppConfig(dbUrl, dbUser, dbPassword, dbPoolSize,
                 connectionTimeoutMs, validationTimeoutMs,
                 replicaUrl, replicaPoolSize, readsRoute,
-                cacheUrl, cacheTtlSeconds, Map.copyOf(tenantRoutes), httpPort, logLevel,
+                cacheUrl, cacheTtlSeconds, Map.copyOf(tenantRoutes), tenantMaxRps, httpPort, logLevel,
                 paymentBaseUrl, paymentTimeoutMs, bookingIsolationLevel,
                 holdsTtlSeconds, sweeperIntervalMs, sweeperBatchSize, sweeperReconcileAfterMs,
                 outboxPollIntervalMs, outboxRetryBaseMs, outboxMaxAttempts);
@@ -216,7 +225,7 @@ public record AppConfig(
                 + ", replicaUrl=" + replicaUrl + ", replicaPoolSize=" + replicaPoolSize
                 + ", readsRoute=" + readsRoute
                 + ", cacheUrl=" + cacheUrl + ", cacheTtlSeconds=" + cacheTtlSeconds
-                + ", tenantRoutes=" + tenantRoutes
+                + ", tenantRoutes=" + tenantRoutes + ", tenantMaxRps=" + tenantMaxRps
                 + ", httpPort=" + httpPort + ", logLevel=" + logLevel
                 + ", paymentBaseUrl=" + paymentBaseUrl + ", paymentTimeoutMs=" + paymentTimeoutMs
                 + ", bookingIsolationLevel=" + bookingIsolationLevel

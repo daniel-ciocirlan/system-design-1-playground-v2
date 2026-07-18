@@ -11,6 +11,7 @@ import com.rockthecode.ticketing.service.NotFoundException;
 import com.rockthecode.ticketing.service.PaymentDeclinedException;
 import com.rockthecode.ticketing.service.PaymentUnavailableException;
 import com.rockthecode.ticketing.service.ValidationException;
+import com.rockthecode.ticketing.tenancy.TenantOverCapacityException;
 import io.javalin.Javalin;
 import io.javalin.http.Context;
 import org.slf4j.Logger;
@@ -59,6 +60,8 @@ public final class ErrorMapper {
         app.exception(PaymentUnavailableException.class, (e, ctx) ->
                 respond(ctx, 502, "PAYMENT_UNAVAILABLE",
                         "payment gateway unreachable; your booking was not confirmed", null));
+        app.exception(TenantOverCapacityException.class, (e, ctx) ->
+                respond(ctx, 429, "TENANT_OVER_CAPACITY", e.getMessage(), null));
         app.exception(ShutdownInProgressException.class, (e, ctx) ->
                 respond(ctx, 503, "SHUTTING_DOWN", "server is draining; retry", null));
         app.exception(Exception.class, (e, ctx) -> {
