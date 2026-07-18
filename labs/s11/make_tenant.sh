@@ -27,13 +27,17 @@ with org as (
     join venue_rows vr on vr.venue_section_id = vs.id
     join venue_seats s on s.venue_row_id = vr.id
     group by v.id order by count(s.id) desc limit 1
-), tier as (
-    select id from pricing_tiers order by id limit 1
 ), ev as (
     insert into events (organizer_id, venue_id, name, starts_at, status)
     select org.id, venue.id, 'MEGACORP ARENA DROP', now() + interval '7 days', 'ON_SALE'
     from org, venue
     returning id, venue_id
+), tier as (
+    -- the tenant's OWN tier: borrowing another event's tier is a cross-tenant
+    -- reference the schema permits and an extraction audit rejects
+    insert into pricing_tiers (event_id, name, price_minor_units)
+    select ev.id, 'MEGACORP GA', 18000 from ev
+    returning id
 ), secs as (
     insert into sections (event_id, venue_section_id, standing_capacity, pricing_tier_id)
     select ev.id, vs.id,

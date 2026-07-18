@@ -52,18 +52,19 @@ class CacheIT {
         AppConfig config = new AppConfig(pg.getJdbcUrl(), pg.getUsername(), pg.getPassword(),
                 4, 5_000, 1_000, null, 10, "primary",
                 "redis://" + redis.getHost() + ":" + redis.getMappedPort(6379), 30,
+                java.util.Map.of(),
                 0, "INFO", TestPaymentSim.baseUrl(), 1_000, "READ_COMMITTED",
                 300, 60_000, 100, 1_000, 60_000, 50, 3);
         root = CompositionRoot.create(config);
         events = new EventService(root.readRouter(), root.cacheClient(), root.objectMapper(),
-                new EventRepository(), new SeatRepository(),
+                root.tenantDatasources(), new EventRepository(), new SeatRepository(),
                 new SectionRepository(), new OrganizerRepository());
         bookings = bookingService();
     }
 
     private static BookingService bookingService() {
         return new BookingService(root.jdbi(), root.readRouter(), root.cacheClient(),
-                new EventRepository(), new SeatRepository(), new SectionRepository(),
+                root.tenantDatasources(), new EventRepository(), new SeatRepository(), new SectionRepository(),
                 new com.rockthecode.ticketing.repository.BookingRepository(),
                 new com.rockthecode.ticketing.repository.PaymentRepository(),
                 new com.rockthecode.ticketing.repository.HoldRepository(),

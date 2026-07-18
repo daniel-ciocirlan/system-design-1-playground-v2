@@ -182,10 +182,15 @@ class ReadReplicaIT {
     }
 
     private static EventService service(ReadRouter router) {
-        // cache disabled: this class tests the ROUTER's freshness semantics alone
+        // cache disabled + no extracted tenants: this class tests the ROUTER's
+        // freshness semantics alone
+        Metrics metrics = new Metrics();
         return new EventService(router,
-                new com.rockthecode.ticketing.cache.CacheClient(null, 30, new Metrics()),
+                new com.rockthecode.ticketing.cache.CacheClient(null, 30, metrics),
                 new com.fasterxml.jackson.databind.ObjectMapper(),
+                new com.rockthecode.ticketing.tenancy.TenantDatasources(primaryJdbi,
+                        new com.rockthecode.ticketing.tenancy.TenantDirectory(router, metrics),
+                        java.util.Map.of(), "", "", 1_000),
                 new EventRepository(), new SeatRepository(),
                 new SectionRepository(), new OrganizerRepository());
     }

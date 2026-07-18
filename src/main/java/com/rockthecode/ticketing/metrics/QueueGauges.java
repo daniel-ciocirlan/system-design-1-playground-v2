@@ -3,6 +3,7 @@ package com.rockthecode.ticketing.metrics;
 import com.rockthecode.ticketing.repository.BookingRepository;
 import com.rockthecode.ticketing.repository.HoldRepository;
 import com.rockthecode.ticketing.repository.OutboxRepository;
+import com.rockthecode.ticketing.tenancy.TenantDatasources;
 import org.jdbi.v3.core.Jdbi;
 
 import java.util.concurrent.atomic.AtomicLong;
@@ -20,7 +21,7 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class QueueGauges {
 
-    private final Jdbi jdbi;
+    private final TenantDatasources tenants;
     private final OutboxRepository outbox;
     private final HoldRepository holds;
     private final BookingRepository bookings;
@@ -32,9 +33,9 @@ public final class QueueGauges {
     private final AtomicLong bookingsPending = new AtomicLong();
     private final AtomicLong replicationLagSeconds = new AtomicLong();
 
-    public QueueGauges(Jdbi jdbi, OutboxRepository outbox, HoldRepository holds,
+    public QueueGauges(TenantDatasources tenants, OutboxRepository outbox, HoldRepository holds,
                        BookingRepository bookings, Metrics metrics) {
-        this.jdbi = jdbi;
+        this.tenants = tenants;
         this.outbox = outbox;
         this.holds = holds;
         this.bookings = bookings;
@@ -54,20 +55,30 @@ public final class QueueGauges {
         metrics.gauge("replication_replay_lag_seconds", replicationLagSeconds::get);
     }
 
-    /** One refresh pass: a handful of count queries, on the sweeper's clock. */
+    /** One refresh pass: a handful of count queries per data plane, on the sweeper's clock. */
     public void refresh() {
-        jdbi.useHandle(handle -> {
-            OutboxRepository.Stats stats = outbox.stats(handle);
-            outboxPending.set(stats.pending());
-            outboxDead.set(stats.dead());
-            outboxOldestAgeSeconds.set(stats.oldestPendingAgeSeconds());
-            holdsActive.set(holds.countActive(handle));
-            bookingsPending.set(bookings.countPending(handle));
-            // asked of the PRIMARY (pg_stat_replication) — the party that knows how
-            // far each follower has replayed; zero rows (no replica) reads as 0
-            replicationLagSeconds.set(handle.createQuery(
-                            "select coalesce(max(extract(epoch from replay_lag)), 0)::bigint from pg_stat_replication")
-                    .mapTo(Long.class).one());
-        });
+        long pending = 0, dead = 0, oldest = 0, active = 0, pendingBookings = 0;
+        for (Jdbi db : tenants.all()) {
+            // queue depths SUM across planes: a webhook stuck in a tenant's outbox
+            // is exactly as stuck as one in the shared outbox
+            record Totals(long p, long d, long o, long a, long b) {}
+            Totals t = db.withHandle(handle -> {
+                OutboxRepository.Stats stats = outbox.stats(handle);
+                return new Totals(stats.pending(), stats.dead(), stats.oldestPendingAgeSeconds(),
+                        holds.countActive(handle), bookings.countPending(handle));
+            });
+            pending += t.p(); dead += t.d(); oldest = Math.max(oldest, t.o());
+            active += t.a(); pendingBookings += t.b();
+        }
+        outboxPending.set(pending);
+        outboxDead.set(dead);
+        outboxOldestAgeSeconds.set(oldest);
+        holdsActive.set(active);
+        bookingsPending.set(pendingBookings);
+        // asked of the shared PRIMARY (pg_stat_replication) — the party that knows
+        // how far each follower has replayed; zero rows (no replica) reads as 0
+        replicationLagSeconds.set(tenants.shared().withHandle(handle -> handle.createQuery(
+                        "select coalesce(max(extract(epoch from replay_lag)), 0)::bigint from pg_stat_replication")
+                .mapTo(Long.class).one()));
     }
 }

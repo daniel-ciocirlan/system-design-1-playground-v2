@@ -24,6 +24,7 @@ import com.rockthecode.ticketing.repository.EventRepository;
 import com.rockthecode.ticketing.repository.PaymentRepository;
 import com.rockthecode.ticketing.repository.SeatRepository;
 import com.rockthecode.ticketing.repository.SectionRepository;
+import com.rockthecode.ticketing.tenancy.TenantDatasources;
 import org.jdbi.v3.core.Handle;
 import org.jdbi.v3.core.Jdbi;
 import org.jdbi.v3.core.transaction.TransactionIsolationLevel;
@@ -50,6 +51,7 @@ public final class BookingService {
     private final Jdbi jdbi;
     private final ReadRouter reads;
     private final CacheClient cache;
+    private final TenantDatasources tenants;
     private final EventRepository events;
     private final SeatRepository seats;
     private final SectionRepository sections;
@@ -65,7 +67,7 @@ public final class BookingService {
     // up with 409 IN_FLIGHT — must exceed the gateway's worst case (timeout + margin)
     private final long replayWaitMs;
 
-    public BookingService(Jdbi jdbi, ReadRouter reads, CacheClient cache,
+    public BookingService(Jdbi jdbi, ReadRouter reads, CacheClient cache, TenantDatasources tenants,
                           EventRepository events, SeatRepository seats,
                           SectionRepository sections, BookingRepository bookings,
                           PaymentRepository payments, HoldRepository holds, OutboxRepository outbox,
@@ -76,6 +78,7 @@ public final class BookingService {
         this.jdbi = jdbi;
         this.reads = reads;
         this.cache = cache;
+        this.tenants = tenants;
         this.events = events;
         this.seats = seats;
         this.sections = sections;
@@ -118,8 +121,11 @@ public final class BookingService {
     public BookingResult book(long customerId, long eventId,
                               List<Long> seatIds, List<StandingOrder> standing,
                               String idempotencyKey) {
+        // one routing decision per intent: an extracted tenant's booking — key,
+        // claim, charge bookkeeping, settle — lives entirely in ITS database
+        Jdbi db = dbForEvent(eventId);
         if (idempotencyKey == null) {
-            return executeIntent(customerId, eventId, seatIds, standing, null, null);
+            return executeIntent(db, customerId, eventId, seatIds, standing, null, null);
         }
         // why: the hash makes the KEY the identity of an intent, not of a request —
         // same key + same hash = retry (replay it), same key + different hash = bug (422)
@@ -128,10 +134,10 @@ public final class BookingService {
 
         while (true) {
             try {
-                return executeIntent(customerId, eventId, seatIds, standing,
+                return executeIntent(db, customerId, eventId, seatIds, standing,
                         idempotencyKey, requestHash);
             } catch (KeyHeldSignal held) {
-                var existing = jdbi.withHandle(h -> idempotency.find(h, idempotencyKey));
+                var existing = db.withHandle(h -> idempotency.find(h, idempotencyKey));
                 if (existing.isEmpty()) {
                     continue; // the holder released it (failed attempt) — claim it fresh
                 }
@@ -158,13 +164,13 @@ public final class BookingService {
      * inventory are claimed atomically, so a rolled-back claim frees the key with
      * no bookkeeping (in the db store; the memory store needs the explicit release).
      */
-    private BookingResult executeIntent(long customerId, long eventId,
+    private BookingResult executeIntent(Jdbi db, long customerId, long eventId,
                                         List<Long> seatIds, List<StandingOrder> standing,
                                         String idempotencyKey, String requestHash) {
         // ----- txn 1: claim inventory, booking born PENDING ---------------------
         Claim claim;
         try {
-            claim = jdbi.inTransaction(claimIsolation, handle -> {
+            claim = db.inTransaction(claimIsolation, handle -> {
                 if (idempotencyKey != null
                         && !idempotency.tryClaim(handle, idempotencyKey, customerId, requestHash)) {
                     throw new KeyHeldSignal();
@@ -180,7 +186,7 @@ public final class BookingService {
         } catch (KeyHeldSignal held) {
             throw held;
         } catch (RuntimeException e) {
-            releaseKeyQuietly(idempotencyKey);
+            releaseKeyQuietly(db, idempotencyKey);
             throw translateClaimFailure(e);
         }
 
@@ -206,7 +212,7 @@ public final class BookingService {
             // serialized ONCE, here: these exact bytes are the response now and the
             // replay forever — stored in the same transaction that confirms the booking
             String responseBody = serialize(confirmation);
-            jdbi.useTransaction(handle -> {
+            db.useTransaction(handle -> {
                 payments.insert(handle, claim.bookingId(), claim.total(), "SUCCEEDED", charge.paymentId());
                 bookings.updateStatus(handle, claim.bookingId(), BookingStatus.CONFIRMED);
                 if (idempotencyKey != null) {
@@ -219,11 +225,11 @@ public final class BookingService {
                     claim.bookingId(), customerId, eventId, confirmation.seatIds(), standing, claim.total());
             // invalidation rides AFTER the commit, never inside it: the cache must
             // not learn about a sale the transaction could still roll back
-            cache.invalidate(EventService.availabilityKey(eventId), reads.mintToken());
+            cache.invalidate(EventService.availabilityKey(eventId), floorFor(db));
             return new BookingResult.Fresh(confirmation, responseBody);
         }
 
-        jdbi.useTransaction(handle -> {
+        db.useTransaction(handle -> {
             payments.insert(handle, claim.bookingId(), claim.total(), "DECLINED", charge.paymentId());
             bookings.updateStatus(handle, claim.bookingId(), BookingStatus.FAILED);
             if (!seatIds.isEmpty()) {
@@ -238,7 +244,7 @@ public final class BookingService {
         });
         log.info("booking failed (payment declined): bookingId={}, customerId={}, eventId={}",
                 claim.bookingId(), customerId, eventId);
-        cache.invalidate(EventService.availabilityKey(eventId), reads.mintToken());
+        cache.invalidate(EventService.availabilityKey(eventId), floorFor(db));
         throw new PaymentDeclinedException(claim.bookingId());
     }
 
@@ -262,10 +268,21 @@ public final class BookingService {
         }
     }
 
-    private void releaseKeyQuietly(String idempotencyKey) {
+    private void releaseKeyQuietly(Jdbi db, String idempotencyKey) {
         if (idempotencyKey != null) {
-            jdbi.useHandle(handle -> idempotency.release(handle, idempotencyKey));
+            db.useHandle(handle -> idempotency.release(handle, idempotencyKey));
         }
+    }
+
+    /** The event's home: an extracted tenant's own database, or the shared plane. */
+    private Jdbi dbForEvent(long eventId) {
+        Jdbi tenantDb = tenants.forEvent(eventId);
+        return tenantDb != null ? tenantDb : jdbi;
+    }
+
+    /** A cache freshness floor only means something on the shared plane (S9's WAL); tenant DBs are singular. */
+    private String floorFor(Jdbi db) {
+        return db == jdbi ? reads.mintToken() : null;
     }
 
     private static void sleepQuietly(long millis) {
@@ -278,9 +295,18 @@ public final class BookingService {
     }
 
     // a plain read, so it is routed like one — "my bookings" is exactly the page
-    // a customer opens right after paying, which is why S9 cares about it
+    // a customer opens right after paying, which is why S9 cares about it.
+    // Since S11 it is also a SCATTER-GATHER: an extracted tenant's bookings live
+    // in its own database, so "everything this customer bought" is a
+    // cross-plane question — the quiet, permanent cost of splitting data.
     public List<CustomerBooking> bookingsForCustomer(long customerId, String consistencyToken) {
-        return reads.read(consistencyToken, handle -> bookings.listForCustomer(handle, customerId));
+        List<CustomerBooking> merged = new java.util.ArrayList<>(
+                reads.read(consistencyToken, handle -> bookings.listForCustomer(handle, customerId)));
+        for (Jdbi tenantDb : tenants.extracted()) {
+            merged.addAll(tenantDb.withHandle(handle -> bookings.listForCustomer(handle, customerId)));
+        }
+        merged.sort(java.util.Comparator.comparing(CustomerBooking::createdAt).reversed());
+        return List.copyOf(merged);
     }
 
     /**
@@ -391,8 +417,10 @@ public final class BookingService {
     // ------------------------------------------------------------------------
 
     public BookingConfirmation confirmHold(long customerId, long holdId) {
+        // an id-only entry point: first find which plane owns this hold (S11)
+        Jdbi db = tenants.ownerOfRow("holds", holdId);
         // ----- txn 1: lock the hold, vet it, attach a PENDING booking -----------
-        ConfirmClaim claim = jdbi.inTransaction(claimIsolation, handle ->
+        ConfirmClaim claim = db.inTransaction(claimIsolation, handle ->
                 startConfirm(handle, customerId, holdId));
         if (claim.alreadyConfirmed() != null) {
             return claim.alreadyConfirmed(); // replay: same hold, same booking
@@ -411,15 +439,15 @@ public final class BookingService {
 
         // ----- txn 2: settle --------------------------------------------------
         if (charge.succeeded()) {
-            BookingConfirmation confirmation = jdbi.inTransaction(handle ->
+            BookingConfirmation confirmation = db.inTransaction(handle ->
                     completeConfirm(handle, holdId, claim, charge.paymentId(), customerId));
             log.info("hold confirmed: holdId={}, bookingId={}, customerId={}, totalMinorUnits={}",
                     holdId, claim.bookingId(), customerId, claim.total());
-            cache.invalidate(EventService.availabilityKey(claim.eventId()), reads.mintToken());
+            cache.invalidate(EventService.availabilityKey(claim.eventId()), floorFor(db));
             return confirmation;
         }
 
-        jdbi.useTransaction(handle -> {
+        db.useTransaction(handle -> {
             payments.insert(handle, claim.bookingId(), claim.total(), "DECLINED", charge.paymentId());
             bookings.updateStatus(handle, claim.bookingId(), BookingStatus.FAILED);
             // the hold survives a decline: seats stay HELD, the customer can fix
@@ -504,30 +532,34 @@ public final class BookingService {
 
     /** One reconciliation pass. Returns how many stuck bookings were resolved. */
     public int reconcilePending(long olderThanMs, int batch) {
-        List<Long> stale = jdbi.withHandle(handle -> bookings.stalePendingIds(handle, olderThanMs, batch));
         int resolved = 0;
-        for (long bookingId : stale) {
-            try {
-                if (reconcileOne(bookingId)) {
-                    resolved++;
+        // every data plane holds its own unresolved money — the second clock
+        // multiplies by the number of tenant databases (S11's quiet ops cost)
+        for (Jdbi db : tenants.all()) {
+            List<Long> stale = db.withHandle(handle -> bookings.stalePendingIds(handle, olderThanMs, batch));
+            for (long bookingId : stale) {
+                try {
+                    if (reconcileOne(db, bookingId)) {
+                        resolved++;
+                    }
+                } catch (PaymentGatewayException e) {
+                    // can't ask the gateway right now — the unknowns stay unknowns; next sweep retries
+                    log.warn("reconcile: gateway unavailable while asking about booking {}; deferring", bookingId);
+                    return resolved;
+                } catch (RuntimeException e) {
+                    log.error("reconcile: booking {} pass failed", bookingId, e);
                 }
-            } catch (PaymentGatewayException e) {
-                // can't ask the gateway right now — the unknowns stay unknowns; next sweep retries
-                log.warn("reconcile: gateway unavailable while asking about booking {}; deferring", bookingId);
-                break;
-            } catch (RuntimeException e) {
-                log.error("reconcile: booking {} pass failed", bookingId, e);
             }
         }
         return resolved;
     }
 
-    private boolean reconcileOne(long bookingId) {
+    private boolean reconcileOne(Jdbi db, long bookingId) {
         // why: the gateway is asked OUTSIDE any transaction — never hold a pooled
         // connection on someone else's computer (the same rule as the charge itself)
         var charge = gateway.lookupCharge("booking-" + bookingId);
 
-        Long settledEventId = jdbi.inTransaction(handle -> {
+        Long settledEventId = db.inTransaction(handle -> {
             // FOR UPDATE: the twin replica's reconciler may hold this same booking —
             // whoever locks second must re-read the OUTCOME, not the stale scan
             var booking = bookings.findByIdForUpdate(handle, bookingId).orElse(null);
@@ -587,7 +619,7 @@ public final class BookingService {
             return false;
         }
         // the second clock changed the map too — it invalidates like any writer
-        cache.invalidate(EventService.availabilityKey(settledEventId), reads.mintToken());
+        cache.invalidate(EventService.availabilityKey(settledEventId), floorFor(db));
         return true;
     }
 

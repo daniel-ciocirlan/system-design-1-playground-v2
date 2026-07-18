@@ -74,6 +74,29 @@ services:
       timeout: 2s
       retries: 30
 
+  # --- a tenant's own database (S11) ------------------------------------------
+  # The landing zone for an EXTRACTED tenant (labs/s11/migrate_tenant.sh). Runs
+  # empty and unrouted until a migration flips a tenant.route.* line in config —
+  # extraction is an OPERATION, not a code state. Unlike the replica and the
+  # cache, once routed this is a DEPENDENCY for its tenant: their bookings must
+  # fail rather than land somewhere else.
+  postgres-tenant-a:
+    image: postgres:16
+    command: ["postgres", "-c", "max_connections=100"]
+    environment:
+      POSTGRES_DB: ticketing
+      POSTGRES_USER: ticketing
+      POSTGRES_PASSWORD: ticketing
+    ports:
+      - "5434:5432"   # psql window for migration + placement checks
+    volumes:
+      - pgtenanta:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ticketing -d ticketing"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
   # --- the cache (S10) --------------------------------------------------------
   # Redis for cache-aside on the hottest reads. Same rule as the replica: the
   # cache is CAPACITY, not a dependency — the app boots and serves without it
@@ -215,3 +238,4 @@ services:
 volumes:
   pgdata:
   pgreplica:
+  pgtenanta:

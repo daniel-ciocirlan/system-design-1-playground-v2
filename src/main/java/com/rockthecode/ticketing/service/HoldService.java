@@ -12,6 +12,7 @@ import com.rockthecode.ticketing.repository.EventRepository;
 import com.rockthecode.ticketing.repository.HoldRepository;
 import com.rockthecode.ticketing.repository.SeatRepository;
 import com.rockthecode.ticketing.repository.SectionRepository;
+import com.rockthecode.ticketing.tenancy.TenantDatasources;
 import org.jdbi.v3.core.Handle;
 import org.jdbi.v3.core.Jdbi;
 import org.jdbi.v3.core.transaction.TransactionIsolationLevel;
@@ -37,6 +38,7 @@ public final class HoldService {
     private final Jdbi jdbi;
     private final CacheClient cache;
     private final ReadRouter reads;
+    private final TenantDatasources tenants;
     private final EventRepository events;
     private final SeatRepository seats;
     private final SectionRepository sections;
@@ -45,13 +47,14 @@ public final class HoldService {
     private final Duration ttl;
     private final int sweepBatchSize;
 
-    public HoldService(Jdbi jdbi, CacheClient cache, ReadRouter reads,
+    public HoldService(Jdbi jdbi, CacheClient cache, ReadRouter reads, TenantDatasources tenants,
                        EventRepository events, SeatRepository seats,
                        SectionRepository sections, HoldRepository holds,
                        TransactionIsolationLevel claimIsolation, Duration ttl, int sweepBatchSize) {
         this.jdbi = jdbi;
         this.cache = cache;
         this.reads = reads;
+        this.tenants = tenants;
         this.events = events;
         this.seats = seats;
         this.sections = sections;
@@ -66,15 +69,17 @@ public final class HoldService {
                            List<Long> seatIds, List<StandingOrder> standing, long totalMinorUnits) {}
 
     public HoldView create(long customerId, long eventId, List<Long> seatIds, List<StandingOrder> standing) {
+        Jdbi tenantDb = tenants.forEvent(eventId);
+        Jdbi db = tenantDb != null ? tenantDb : jdbi;
         HoldView view;
         try {
-            view = jdbi.inTransaction(claimIsolation, handle ->
+            view = db.inTransaction(claimIsolation, handle ->
                     createInTxn(handle, customerId, eventId, seatIds, standing));
         } catch (RuntimeException e) {
             throw translateHoldFailure(e);
         }
         // a hold takes inventory off the public map as surely as a sale does
-        cache.invalidate(EventService.availabilityKey(eventId), reads.mintToken());
+        cache.invalidate(EventService.availabilityKey(eventId), db == jdbi ? reads.mintToken() : null);
         return view;
     }
 
@@ -140,7 +145,8 @@ public final class HoldService {
 
     /** Releasing an already-released/expired hold is a no-op — DELETE is idempotent. */
     public void release(long customerId, long holdId) {
-        Long releasedEventId = jdbi.inTransaction(handle -> {
+        Jdbi db = tenants.ownerOfRow("holds", holdId);
+        Long releasedEventId = db.inTransaction(handle -> {
             Hold hold = holds.findByIdForUpdate(handle, holdId)
                     .orElseThrow(() -> new NotFoundException("hold " + holdId + " not found"));
             if (hold.customerId() != customerId) {
@@ -166,7 +172,7 @@ public final class HoldService {
             return null;
         });
         if (releasedEventId != null) {
-            cache.invalidate(EventService.availabilityKey(releasedEventId), reads.mintToken());
+            cache.invalidate(EventService.availabilityKey(releasedEventId), db == jdbi ? reads.mintToken() : null);
         }
     }
 
@@ -177,30 +183,36 @@ public final class HoldService {
      * belongs to the reconciler) give their inventory back. Returns holds released.
      */
     public int sweepExpired() {
-        SweepOutcome outcome = jdbi.inTransaction(handle -> {
-            List<Long> expired = holds.expiredHoldIds(handle, sweepBatchSize);
-            for (long holdId : expired) {
-                seats.releaseHeldSeats(handle, holdId);
-                holds.deleteLines(handle, holdId);
-                holds.updateStatus(handle, holdId, "EXPIRED");
+        int released = 0;
+        // every data plane sweeps its own expired holds (S11): the second clock
+        // multiplies by the number of tenant databases
+        for (Jdbi db : tenants.all()) {
+            SweepOutcome outcome = db.inTransaction(handle -> {
+                List<Long> expired = holds.expiredHoldIds(handle, sweepBatchSize);
+                for (long holdId : expired) {
+                    seats.releaseHeldSeats(handle, holdId);
+                    holds.deleteLines(handle, holdId);
+                    holds.updateStatus(handle, holdId, "EXPIRED");
+                }
+                if (expired.isEmpty()) {
+                    return new SweepOutcome(0, List.of());
+                }
+                log.info("hold sweep: released {} expired hold(s): {}", expired.size(), expired);
+                List<Long> eventIds = handle.createQuery(
+                                "select distinct event_id from holds where id in (<ids>)")
+                        .bindList("ids", expired)
+                        .mapTo(Long.class).list();
+                return new SweepOutcome(expired.size(), eventIds);
+            });
+            // the second clock frees inventory too, so it invalidates too — post-commit
+            // (one floor mint covers the whole batch: it is >= every commit in it)
+            String floor = (outcome.eventIds().isEmpty() || db != jdbi) ? null : reads.mintToken();
+            for (long eventId : outcome.eventIds()) {
+                cache.invalidate(EventService.availabilityKey(eventId), floor);
             }
-            if (expired.isEmpty()) {
-                return new SweepOutcome(0, List.of());
-            }
-            log.info("hold sweep: released {} expired hold(s): {}", expired.size(), expired);
-            List<Long> eventIds = handle.createQuery(
-                            "select distinct event_id from holds where id in (<ids>)")
-                    .bindList("ids", expired)
-                    .mapTo(Long.class).list();
-            return new SweepOutcome(expired.size(), eventIds);
-        });
-        // the second clock frees inventory too, so it invalidates too — post-commit
-        // (one floor mint covers the whole batch: it is >= every commit in it)
-        String floor = outcome.eventIds().isEmpty() ? null : reads.mintToken();
-        for (long eventId : outcome.eventIds()) {
-            cache.invalidate(EventService.availabilityKey(eventId), floor);
+            released += outcome.released();
         }
-        return outcome.released();
+        return released;
     }
 
     /** 40001/40P01 = raced, retry; 23505 = the hold_seats unique index found another holder. */

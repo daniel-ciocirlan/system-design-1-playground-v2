@@ -13,6 +13,9 @@ import com.rockthecode.ticketing.repository.EventRepository;
 import com.rockthecode.ticketing.repository.OrganizerRepository;
 import com.rockthecode.ticketing.repository.SeatRepository;
 import com.rockthecode.ticketing.repository.SectionRepository;
+import com.rockthecode.ticketing.tenancy.TenantDatasources;
+import org.jdbi.v3.core.Handle;
+import org.jdbi.v3.core.Jdbi;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -44,17 +47,19 @@ public final class EventService {
     private final ReadRouter reads;
     private final CacheClient cache;
     private final ObjectMapper objectMapper;
+    private final TenantDatasources tenants;
     private final EventRepository events;
     private final SeatRepository seats;
     private final SectionRepository sections;
     private final OrganizerRepository organizers;
 
     public EventService(ReadRouter reads, CacheClient cache, ObjectMapper objectMapper,
-                        EventRepository events, SeatRepository seats,
+                        TenantDatasources tenants, EventRepository events, SeatRepository seats,
                         SectionRepository sections, OrganizerRepository organizers) {
         this.reads = reads;
         this.cache = cache;
         this.objectMapper = objectMapper;
+        this.tenants = tenants;
         this.events = events;
         this.seats = seats;
         this.sections = sections;
@@ -114,27 +119,42 @@ public final class EventService {
     }
 
     public EventDetail getEvent(long eventId, String consistencyToken) {
-        return reads.read(consistencyToken, handle -> {
-            Event event = events.findById(handle, eventId)
-                    .orElseThrow(() -> new NotFoundException("event " + eventId + " not found"));
-            return new EventDetail(
-                    event.id(), event.organizerId(), event.name(), event.venueName(),
-                    event.startsAt(), event.status(),
-                    events.sectionSummaries(handle, eventId),
-                    events.tiersForEvent(handle, eventId));
-        });
+        Jdbi tenantDb = tenants.forEvent(eventId);
+        if (tenantDb != null) {
+            // an extracted tenant's database is singular: always current, so the
+            // replica/RYW/floor semantics simply don't apply — any token is
+            // trivially satisfied by reading it
+            return tenantDb.withHandle(handle -> assembleDetail(handle, eventId));
+        }
+        return reads.read(consistencyToken, handle -> assembleDetail(handle, eventId));
+    }
+
+    private EventDetail assembleDetail(Handle handle, long eventId) {
+        Event event = events.findById(handle, eventId)
+                .orElseThrow(() -> new NotFoundException("event " + eventId + " not found"));
+        return new EventDetail(
+                event.id(), event.organizerId(), event.name(), event.venueName(),
+                event.startsAt(), event.status(),
+                events.sectionSummaries(handle, eventId),
+                events.tiersForEvent(handle, eventId));
     }
 
     public EventAvailability getAvailability(long eventId, String consistencyToken) {
-        return reads.read(consistencyToken, handle -> {
-            events.findById(handle, eventId)
-                    .orElseThrow(() -> new NotFoundException("event " + eventId + " not found"));
-            return assemble(eventId,
-                    sections.sectionsForEvent(handle, eventId),
-                    sections.standingSoldForEvent(handle, eventId),
-                    sections.standingHeldForEvent(handle, eventId),
-                    seats.availabilityRows(handle, eventId));
-        });
+        Jdbi tenantDb = tenants.forEvent(eventId);
+        if (tenantDb != null) {
+            return tenantDb.withHandle(handle -> assembleAvailability(handle, eventId));
+        }
+        return reads.read(consistencyToken, handle -> assembleAvailability(handle, eventId));
+    }
+
+    private EventAvailability assembleAvailability(Handle handle, long eventId) {
+        events.findById(handle, eventId)
+                .orElseThrow(() -> new NotFoundException("event " + eventId + " not found"));
+        return assemble(eventId,
+                sections.sectionsForEvent(handle, eventId),
+                sections.standingSoldForEvent(handle, eventId),
+                sections.standingHeldForEvent(handle, eventId),
+                seats.availabilityRows(handle, eventId));
     }
 
     public List<Event> eventsForOrganizer(long organizerId, String consistencyToken) {

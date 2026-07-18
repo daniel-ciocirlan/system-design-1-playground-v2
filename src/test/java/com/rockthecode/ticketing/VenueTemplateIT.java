@@ -30,7 +30,7 @@ class VenueTemplateIT {
     static void start() {
         root = CompositionRoot.create(TestDatabase.config());
         events = new EventService(root.readRouter(), root.cacheClient(), root.objectMapper(),
-                new EventRepository(), new SeatRepository(),
+                root.tenantDatasources(), new EventRepository(), new SeatRepository(),
                 new SectionRepository(), new OrganizerRepository());
     }
 

@@ -38,6 +38,7 @@ import com.rockthecode.ticketing.service.BookingService;
 import com.rockthecode.ticketing.service.EventService;
 import com.rockthecode.ticketing.service.HoldService;
 import com.rockthecode.ticketing.service.WebhookDeliveryService;
+import com.rockthecode.ticketing.tenancy.TenantDatasources;
 import com.rockthecode.ticketing.tenancy.TenantDirectory;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -66,6 +67,7 @@ public final class CompositionRoot implements AutoCloseable {
     private final Jdbi jdbi;
     private final ReadRouter readRouter;
     private final CacheClient cacheClient;
+    private final TenantDatasources tenantDatasources;
     private final Metrics metrics;
     private final ObjectMapper objectMapper;
     private final RequestTracker requestTracker;
@@ -97,8 +99,11 @@ public final class CompositionRoot implements AutoCloseable {
                 ReadRouter.Route.valueOf(config.readsRoute().toUpperCase()), metrics);
         // the cache (S10): null url = disabled = every read misses through
         CacheClient cacheClient = new CacheClient(config.cacheUrl(), config.cacheTtlSeconds(), metrics);
-        // tenancy (S11): who does each request belong to? Attribution before isolation.
+        // tenancy (S11): who does each request belong to? Attribution before isolation —
+        // and, for EXTRACTED tenants (tenant.route.*), their own database entirely.
         TenantDirectory tenantDirectory = new TenantDirectory(readRouter, metrics);
+        TenantDatasources tenantDatasources = new TenantDatasources(jdbi, tenantDirectory,
+                config.tenantRoutes(), config.dbUser(), config.dbPassword(), config.dbConnectionTimeoutMs());
         ObjectMapper objectMapper = createObjectMapper();
         RequestTracker requestTracker = new RequestTracker();
         PaymentGateway paymentGateway =
@@ -125,24 +130,26 @@ public final class CompositionRoot implements AutoCloseable {
         IdempotencyStore idempotencyStore = new DbIdempotencyStore();
 
         // --- services (own the transaction boundaries) ---
-        EventService eventService = new EventService(readRouter, cacheClient, objectMapper,
+        EventService eventService = new EventService(readRouter, cacheClient, objectMapper, tenantDatasources,
                 eventRepository, seatRepository, sectionRepository, organizerRepository);
         var claimIsolation =
                 org.jdbi.v3.core.transaction.TransactionIsolationLevel.valueOf(config.bookingIsolationLevel());
-        BookingService bookingService = new BookingService(jdbi, readRouter, cacheClient, eventRepository, seatRepository,
+        BookingService bookingService = new BookingService(jdbi, readRouter, cacheClient, tenantDatasources,
+                eventRepository, seatRepository,
                 sectionRepository, bookingRepository, paymentRepository, holdRepository, outboxRepository,
                 paymentGateway,
                 claimIsolation, idempotencyStore, objectMapper,
                 // a duplicate must outwait the original's worst case at the gateway
                 config.paymentTimeoutMs() + 1_000);
-        HoldService holdService = new HoldService(jdbi, cacheClient, readRouter, eventRepository, seatRepository,
+        HoldService holdService = new HoldService(jdbi, cacheClient, readRouter, tenantDatasources,
+                eventRepository, seatRepository,
                 sectionRepository, holdRepository, claimIsolation,
                 java.time.Duration.ofSeconds(config.holdsTtlSeconds()), config.sweeperBatchSize());
-        WebhookDeliveryService webhookDelivery = new WebhookDeliveryService(jdbi, outboxRepository, metrics,
+        WebhookDeliveryService webhookDelivery = new WebhookDeliveryService(tenantDatasources, outboxRepository, metrics,
                 config.sweeperBatchSize(), config.outboxRetryBaseMs(), config.outboxMaxAttempts());
 
         // --- the second clock: background work, built where you can see it ---
-        QueueGauges queueGauges = new QueueGauges(jdbi, outboxRepository, holdRepository,
+        QueueGauges queueGauges = new QueueGauges(tenantDatasources, outboxRepository, holdRepository,
                 bookingRepository, metrics);
         Sweeper sweeper = new Sweeper(holdService, bookingService, sessionStore, metrics, queueGauges,
                 config.sweeperIntervalMs(), config.sweeperReconcileAfterMs(), config.sweeperBatchSize());
@@ -159,7 +166,8 @@ public final class CompositionRoot implements AutoCloseable {
         OrganizerController organizerController = new OrganizerController(eventService);
         HealthController healthController = new HealthController(dataSource, requestTracker);
 
-        return new CompositionRoot(dataSource, replicaDataSource, jdbi, readRouter, cacheClient, metrics,
+        return new CompositionRoot(dataSource, replicaDataSource, jdbi, readRouter, cacheClient,
+                tenantDatasources, metrics,
                 objectMapper, requestTracker, sessionStore,
                 authController, eventController, bookingController, holdController,
                 organizerController, healthController, sweeper, outboxWorker);
@@ -265,6 +273,7 @@ public final class CompositionRoot implements AutoCloseable {
 
     private CompositionRoot(HikariDataSource dataSource, HikariDataSource replicaDataSource,
                             Jdbi jdbi, ReadRouter readRouter, CacheClient cacheClient,
+                            TenantDatasources tenantDatasources,
                             Metrics metrics, ObjectMapper objectMapper,
                             RequestTracker requestTracker, SessionStore sessionStore,
                             AuthController authController, EventController eventController,
@@ -276,6 +285,7 @@ public final class CompositionRoot implements AutoCloseable {
         this.jdbi = jdbi;
         this.readRouter = readRouter;
         this.cacheClient = cacheClient;
+        this.tenantDatasources = tenantDatasources;
         this.metrics = metrics;
         this.objectMapper = objectMapper;
         this.requestTracker = requestTracker;
@@ -308,6 +318,10 @@ public final class CompositionRoot implements AutoCloseable {
 
     public CacheClient cacheClient() {
         return cacheClient;
+    }
+
+    public TenantDatasources tenantDatasources() {
+        return tenantDatasources;
     }
 
     public Metrics metrics() {
@@ -361,6 +375,7 @@ public final class CompositionRoot implements AutoCloseable {
         sweeper.stop();
         outboxWorker.stop();
         cacheClient.close();
+        tenantDatasources.close();
         if (replicaDataSource != null) {
             replicaDataSource.close();
         }

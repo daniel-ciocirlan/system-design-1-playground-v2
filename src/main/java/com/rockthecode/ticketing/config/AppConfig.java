@@ -5,7 +5,9 @@ import java.io.Reader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 
@@ -26,6 +28,7 @@ public record AppConfig(
         String readsRoute,
         String cacheUrl,
         int cacheTtlSeconds,
+        Map<Long, String> tenantRoutes,
         int httpPort,
         String logLevel,
         String paymentBaseUrl,
@@ -106,6 +109,29 @@ public record AppConfig(
         }
         int cacheTtlSeconds = intProp(properties, "cache.ttl-seconds", 30, 1, 3_600, errors);
 
+        // tenant routing (S11): tenant.route.<organizerId> = jdbc url of that
+        // tenant's own database. Empty map = every tenant lives on the shared
+        // plane; extraction is an OPERATION (labs/s11/migrate_tenant.sh), not a
+        // code state, so the table normally has zero rows.
+        Map<Long, String> tenantRoutes = new LinkedHashMap<>();
+        for (String key : properties.stringPropertyNames()) {
+            if (!key.startsWith("tenant.route.")) {
+                continue;
+            }
+            String suffix = key.substring("tenant.route.".length());
+            String url = properties.getProperty(key).trim();
+            try {
+                long organizerId = Long.parseLong(suffix);
+                if (!url.startsWith("jdbc:postgresql:")) {
+                    errors.add(key + " must be a jdbc:postgresql: URL, got '" + url + "'");
+                } else {
+                    tenantRoutes.put(organizerId, url);
+                }
+            } catch (NumberFormatException e) {
+                errors.add(key + ": '" + suffix + "' is not an organizer id");
+            }
+        }
+
         int httpPort = intProp(properties, "http.port", 8080, 1, 65_535, errors);
 
         String logLevel = properties.getProperty("log.level", "INFO").trim().toUpperCase();
@@ -143,7 +169,7 @@ public record AppConfig(
         return new AppConfig(dbUrl, dbUser, dbPassword, dbPoolSize,
                 connectionTimeoutMs, validationTimeoutMs,
                 replicaUrl, replicaPoolSize, readsRoute,
-                cacheUrl, cacheTtlSeconds, httpPort, logLevel,
+                cacheUrl, cacheTtlSeconds, Map.copyOf(tenantRoutes), httpPort, logLevel,
                 paymentBaseUrl, paymentTimeoutMs, bookingIsolationLevel,
                 holdsTtlSeconds, sweeperIntervalMs, sweeperBatchSize, sweeperReconcileAfterMs,
                 outboxPollIntervalMs, outboxRetryBaseMs, outboxMaxAttempts);
@@ -190,6 +216,7 @@ public record AppConfig(
                 + ", replicaUrl=" + replicaUrl + ", replicaPoolSize=" + replicaPoolSize
                 + ", readsRoute=" + readsRoute
                 + ", cacheUrl=" + cacheUrl + ", cacheTtlSeconds=" + cacheTtlSeconds
+                + ", tenantRoutes=" + tenantRoutes
                 + ", httpPort=" + httpPort + ", logLevel=" + logLevel
                 + ", paymentBaseUrl=" + paymentBaseUrl + ", paymentTimeoutMs=" + paymentTimeoutMs
                 + ", bookingIsolationLevel=" + bookingIsolationLevel
