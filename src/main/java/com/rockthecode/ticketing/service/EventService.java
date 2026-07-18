@@ -5,11 +5,11 @@ import com.rockthecode.ticketing.domain.EventAvailability;
 import com.rockthecode.ticketing.domain.EventDetail;
 import com.rockthecode.ticketing.domain.SeatStatus;
 import com.rockthecode.ticketing.domain.SectionKind;
+import com.rockthecode.ticketing.db.ReadRouter;
 import com.rockthecode.ticketing.repository.EventRepository;
 import com.rockthecode.ticketing.repository.OrganizerRepository;
 import com.rockthecode.ticketing.repository.SeatRepository;
 import com.rockthecode.ticketing.repository.SectionRepository;
-import org.jdbi.v3.core.Jdbi;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -22,21 +22,25 @@ import java.util.Map;
  * method acquires ONE handle (connection) and passes it down to repositories, so
  * a request never fans out into several pool checkouts.
  *
- * why: reads use withHandle rather than inTransaction — each is a consistent
+ * why: reads use one handle rather than a transaction — each is a consistent
  * single-snapshot read set and needs no rollback semantics. The interesting,
  * service-owned transaction boundary is in {@link BookingService}.
+ *
+ * Since S9 these reads go through the {@link ReadRouter}: depending on
+ * reads.route they run on the primary or on the streaming replica — the same
+ * SQL either way, the router only decides which pool the handle comes from.
  */
 public final class EventService {
 
-    private final Jdbi jdbi;
+    private final ReadRouter reads;
     private final EventRepository events;
     private final SeatRepository seats;
     private final SectionRepository sections;
     private final OrganizerRepository organizers;
 
-    public EventService(Jdbi jdbi, EventRepository events, SeatRepository seats,
+    public EventService(ReadRouter reads, EventRepository events, SeatRepository seats,
                         SectionRepository sections, OrganizerRepository organizers) {
-        this.jdbi = jdbi;
+        this.reads = reads;
         this.events = events;
         this.seats = seats;
         this.sections = sections;
@@ -47,7 +51,7 @@ public final class EventService {
     public record EventSlice(List<Event> items, boolean hasMore) {}
 
     public EventSlice listEvents(int limit, Instant afterStartsAt, Long afterId) {
-        return jdbi.withHandle(handle -> {
+        return reads.read(handle -> {
             // why: fetch one row beyond the page — its presence answers "is there a
             // next page?" without a COUNT query or a trailing empty page.
             List<Event> rows = events.listPage(handle, afterStartsAt, afterId, limit + 1);
@@ -57,7 +61,7 @@ public final class EventService {
     }
 
     public EventDetail getEvent(long eventId) {
-        return jdbi.withHandle(handle -> {
+        return reads.read(handle -> {
             Event event = events.findById(handle, eventId)
                     .orElseThrow(() -> new NotFoundException("event " + eventId + " not found"));
             return new EventDetail(
@@ -69,7 +73,7 @@ public final class EventService {
     }
 
     public EventAvailability getAvailability(long eventId) {
-        return jdbi.withHandle(handle -> {
+        return reads.read(handle -> {
             events.findById(handle, eventId)
                     .orElseThrow(() -> new NotFoundException("event " + eventId + " not found"));
             return assemble(eventId,
@@ -81,7 +85,7 @@ public final class EventService {
     }
 
     public List<Event> eventsForOrganizer(long organizerId) {
-        return jdbi.withHandle(handle -> {
+        return reads.read(handle -> {
             if (!organizers.exists(handle, organizerId)) {
                 throw new NotFoundException("organizer " + organizerId + " not found");
             }

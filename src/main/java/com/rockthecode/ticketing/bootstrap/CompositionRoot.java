@@ -9,6 +9,7 @@ import com.rockthecode.ticketing.background.OutboxWorker;
 import com.rockthecode.ticketing.background.Sweeper;
 import com.rockthecode.ticketing.auth.SessionStore;
 import com.rockthecode.ticketing.config.AppConfig;
+import com.rockthecode.ticketing.db.ReadRouter;
 import com.rockthecode.ticketing.idempotency.DbIdempotencyStore;
 import com.rockthecode.ticketing.idempotency.IdempotencyStore;
 import com.rockthecode.ticketing.metrics.Metrics;
@@ -59,7 +60,9 @@ public final class CompositionRoot implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(CompositionRoot.class);
 
     private final HikariDataSource dataSource;
+    private final HikariDataSource replicaDataSource; // null when no replica configured
     private final Jdbi jdbi;
+    private final ReadRouter readRouter;
     private final Metrics metrics;
     private final ObjectMapper objectMapper;
     private final RequestTracker requestTracker;
@@ -79,6 +82,16 @@ public final class CompositionRoot implements AutoCloseable {
         migrate(dataSource);
         Jdbi jdbi = Jdbi.create(dataSource);
         Metrics metrics = createMetrics(dataSource, config);
+
+        // the read side (S9): a second, read-only pool against the streaming
+        // replica, and the router that decides which database answers each read
+        HikariDataSource replicaDataSource = createReplicaPool(config);
+        Jdbi replicaJdbi = replicaDataSource == null ? null : Jdbi.create(replicaDataSource);
+        if (replicaDataSource != null) {
+            addReplicaPoolGauges(metrics, replicaDataSource);
+        }
+        ReadRouter readRouter = new ReadRouter(jdbi, replicaJdbi,
+                ReadRouter.Route.valueOf(config.readsRoute().toUpperCase()), metrics);
         ObjectMapper objectMapper = createObjectMapper();
         RequestTracker requestTracker = new RequestTracker();
         PaymentGateway paymentGateway =
@@ -106,10 +119,10 @@ public final class CompositionRoot implements AutoCloseable {
 
         // --- services (own the transaction boundaries) ---
         EventService eventService =
-                new EventService(jdbi, eventRepository, seatRepository, sectionRepository, organizerRepository);
+                new EventService(readRouter, eventRepository, seatRepository, sectionRepository, organizerRepository);
         var claimIsolation =
                 org.jdbi.v3.core.transaction.TransactionIsolationLevel.valueOf(config.bookingIsolationLevel());
-        BookingService bookingService = new BookingService(jdbi, eventRepository, seatRepository,
+        BookingService bookingService = new BookingService(jdbi, readRouter, eventRepository, seatRepository,
                 sectionRepository, bookingRepository, paymentRepository, holdRepository, outboxRepository,
                 paymentGateway,
                 claimIsolation, idempotencyStore, objectMapper,
@@ -139,9 +152,50 @@ public final class CompositionRoot implements AutoCloseable {
         OrganizerController organizerController = new OrganizerController(eventService);
         HealthController healthController = new HealthController(dataSource, requestTracker);
 
-        return new CompositionRoot(dataSource, jdbi, metrics, objectMapper, requestTracker, sessionStore,
+        return new CompositionRoot(dataSource, replicaDataSource, jdbi, readRouter, metrics,
+                objectMapper, requestTracker, sessionStore,
                 authController, eventController, bookingController, holdController,
                 organizerController, healthController, sweeper, outboxWorker);
+    }
+
+    /**
+     * The replica pool: same shape as the primary's, with two deliberate
+     * differences. It is read-only (a write that sneaks through the router dies
+     * loudly instead of silently landing on a database that would reject it
+     * anyway), and it does NOT fail boot when the replica is unreachable — the
+     * replica is capacity, not a dependency, and the app must come up without it.
+     */
+    private static HikariDataSource createReplicaPool(AppConfig config) {
+        if (config.replicaUrl() == null) {
+            return null;
+        }
+        HikariConfig hikari = new HikariConfig();
+        hikari.setPoolName("ticketing-db-replica");
+        hikari.setJdbcUrl(config.replicaUrl());
+        hikari.setUsername(config.dbUser());
+        hikari.setPassword(config.dbPassword());
+        hikari.setMaximumPoolSize(config.replicaPoolSize());
+        hikari.setMinimumIdle(config.replicaPoolSize());
+        hikari.setConnectionTimeout(config.dbConnectionTimeoutMs());
+        hikari.setValidationTimeout(config.dbValidationTimeoutMs());
+        hikari.setReadOnly(true);
+        hikari.setInitializationFailTimeout(-1); // boot without the replica; see javadoc
+        HikariDataSource dataSource = new HikariDataSource(hikari);
+        log.info("replica connection pool started: poolSize={}, url={}",
+                config.replicaPoolSize(), config.replicaUrl());
+        return dataSource;
+    }
+
+    private static void addReplicaPoolGauges(Metrics metrics, HikariDataSource replica) {
+        metrics.describe("db_replica_pool_connections", "Pooled replica connections by state");
+        metrics.gauge("db_replica_pool_connections",
+                () -> replica.getHikariPoolMXBean().getActiveConnections(), "state", "active");
+        metrics.gauge("db_replica_pool_connections",
+                () -> replica.getHikariPoolMXBean().getIdleConnections(), "state", "idle");
+        metrics.describe("db_replica_pool_waiting_threads",
+                "Requests parked waiting for a replica connection");
+        metrics.gauge("db_replica_pool_waiting_threads",
+                () -> replica.getHikariPoolMXBean().getThreadsAwaitingConnection());
     }
 
     /**
@@ -202,14 +256,17 @@ public final class CompositionRoot implements AutoCloseable {
                 .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
     }
 
-    private CompositionRoot(HikariDataSource dataSource, Jdbi jdbi, Metrics metrics, ObjectMapper objectMapper,
+    private CompositionRoot(HikariDataSource dataSource, HikariDataSource replicaDataSource,
+                            Jdbi jdbi, ReadRouter readRouter, Metrics metrics, ObjectMapper objectMapper,
                             RequestTracker requestTracker, SessionStore sessionStore,
                             AuthController authController, EventController eventController,
                             BookingController bookingController, HoldController holdController,
                             OrganizerController organizerController,
                             HealthController healthController, Sweeper sweeper, OutboxWorker outboxWorker) {
         this.dataSource = dataSource;
+        this.replicaDataSource = replicaDataSource;
         this.jdbi = jdbi;
+        this.readRouter = readRouter;
         this.metrics = metrics;
         this.objectMapper = objectMapper;
         this.requestTracker = requestTracker;
@@ -234,6 +291,10 @@ public final class CompositionRoot implements AutoCloseable {
 
     public Jdbi jdbi() {
         return jdbi;
+    }
+
+    public ReadRouter readRouter() {
+        return readRouter;
     }
 
     public Metrics metrics() {
@@ -286,6 +347,9 @@ public final class CompositionRoot implements AutoCloseable {
     public void close() {
         sweeper.stop();
         outboxWorker.stop();
+        if (replicaDataSource != null) {
+            replicaDataSource.close();
+        }
         dataSource.close();
         log.info("connection pool closed");
     }

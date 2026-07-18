@@ -21,6 +21,9 @@ public record AppConfig(
         int dbPoolSize,
         long dbConnectionTimeoutMs,
         long dbValidationTimeoutMs,
+        String replicaUrl,
+        int replicaPoolSize,
+        String readsRoute,
         int httpPort,
         String logLevel,
         String paymentBaseUrl,
@@ -36,6 +39,7 @@ public record AppConfig(
 ) {
 
     private static final Set<String> LOG_LEVELS = Set.of("TRACE", "DEBUG", "INFO", "WARN", "ERROR");
+    private static final Set<String> READS_ROUTES = Set.of("primary", "replica");
     private static final Set<String> ISOLATION_LEVELS =
             Set.of("READ_COMMITTED", "REPEATABLE_READ", "SERIALIZABLE");
 
@@ -78,6 +82,20 @@ public record AppConfig(
                     + ") must not exceed db.connection-timeout-ms (" + connectionTimeoutMs + ")");
         }
 
+        // the read replica (S9): optional — absent means every read runs on the primary
+        String replicaUrl = properties.getProperty("db.replica-url");
+        replicaUrl = (replicaUrl == null || replicaUrl.isBlank()) ? null : replicaUrl.trim();
+        if (replicaUrl != null && !replicaUrl.startsWith("jdbc:postgresql:")) {
+            errors.add("db.replica-url must be a jdbc:postgresql: URL, got '" + replicaUrl + "'");
+        }
+        int replicaPoolSize = intProp(properties, "db.replica-pool-size", 10, 1, 100, errors);
+        String readsRoute = properties.getProperty("reads.route", "primary").trim().toLowerCase();
+        if (!READS_ROUTES.contains(readsRoute)) {
+            errors.add("reads.route must be one of " + READS_ROUTES + ", got '" + readsRoute + "'");
+        } else if (!"primary".equals(readsRoute) && replicaUrl == null) {
+            errors.add("reads.route=" + readsRoute + " needs db.replica-url to be set");
+        }
+
         int httpPort = intProp(properties, "http.port", 8080, 1, 65_535, errors);
 
         String logLevel = properties.getProperty("log.level", "INFO").trim().toUpperCase();
@@ -113,7 +131,8 @@ public record AppConfig(
             throw new InvalidConfigException(errors);
         }
         return new AppConfig(dbUrl, dbUser, dbPassword, dbPoolSize,
-                connectionTimeoutMs, validationTimeoutMs, httpPort, logLevel,
+                connectionTimeoutMs, validationTimeoutMs,
+                replicaUrl, replicaPoolSize, readsRoute, httpPort, logLevel,
                 paymentBaseUrl, paymentTimeoutMs, bookingIsolationLevel,
                 holdsTtlSeconds, sweeperIntervalMs, sweeperBatchSize, sweeperReconcileAfterMs,
                 outboxPollIntervalMs, outboxRetryBaseMs, outboxMaxAttempts);
@@ -157,6 +176,8 @@ public record AppConfig(
         return "dbUrl=" + dbUrl + ", dbUser=" + dbUser + ", dbPoolSize=" + dbPoolSize
                 + ", dbConnectionTimeoutMs=" + dbConnectionTimeoutMs
                 + ", dbValidationTimeoutMs=" + dbValidationTimeoutMs
+                + ", replicaUrl=" + replicaUrl + ", replicaPoolSize=" + replicaPoolSize
+                + ", readsRoute=" + readsRoute
                 + ", httpPort=" + httpPort + ", logLevel=" + logLevel
                 + ", paymentBaseUrl=" + paymentBaseUrl + ", paymentTimeoutMs=" + paymentTimeoutMs
                 + ", bookingIsolationLevel=" + bookingIsolationLevel

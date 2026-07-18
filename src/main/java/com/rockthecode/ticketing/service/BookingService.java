@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rockthecode.ticketing.auth.Tokens;
 import com.rockthecode.ticketing.domain.BookingConfirmation;
 import com.rockthecode.ticketing.domain.BookingStatus;
+import com.rockthecode.ticketing.db.ReadRouter;
 import com.rockthecode.ticketing.idempotency.IdempotencyStore;
 import com.rockthecode.ticketing.domain.CustomerBooking;
 import com.rockthecode.ticketing.domain.Event;
@@ -46,6 +47,7 @@ public final class BookingService {
     private static final Logger log = LoggerFactory.getLogger(BookingService.class);
 
     private final Jdbi jdbi;
+    private final ReadRouter reads;
     private final EventRepository events;
     private final SeatRepository seats;
     private final SectionRepository sections;
@@ -61,7 +63,8 @@ public final class BookingService {
     // up with 409 IN_FLIGHT — must exceed the gateway's worst case (timeout + margin)
     private final long replayWaitMs;
 
-    public BookingService(Jdbi jdbi, EventRepository events, SeatRepository seats,
+    public BookingService(Jdbi jdbi, ReadRouter reads,
+                          EventRepository events, SeatRepository seats,
                           SectionRepository sections, BookingRepository bookings,
                           PaymentRepository payments, HoldRepository holds, OutboxRepository outbox,
                           PaymentGateway gateway,
@@ -69,6 +72,7 @@ public final class BookingService {
                           IdempotencyStore idempotency, ObjectMapper objectMapper,
                           long replayWaitMs) {
         this.jdbi = jdbi;
+        this.reads = reads;
         this.events = events;
         this.seats = seats;
         this.sections = sections;
@@ -266,8 +270,10 @@ public final class BookingService {
         }
     }
 
+    // a plain read, so it is routed like one — "my bookings" is exactly the page
+    // a customer opens right after paying, which is why S9 cares about it
     public List<CustomerBooking> bookingsForCustomer(long customerId) {
-        return jdbi.withHandle(handle -> bookings.listForCustomer(handle, customerId));
+        return reads.read(handle -> bookings.listForCustomer(handle, customerId));
     }
 
     /**
