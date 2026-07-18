@@ -74,6 +74,23 @@ services:
       timeout: 2s
       retries: 30
 
+  # --- the cache (S10) --------------------------------------------------------
+  # Redis for cache-aside on the hottest reads. Same rule as the replica: the
+  # cache is CAPACITY, not a dependency — the app boots and serves without it
+  # (every lookup error is just a miss), and nothing durable lives here, ever.
+  # maxmemory + eviction are stated, not defaulted: a cache must be ALLOWED to
+  # forget, and which victims it picks (allkeys-lru) is a decision, not a shrug.
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "6379:6379"   # local runs + redis-cli demo windows
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
   # fake payment gateway: fixed 100ms latency (a parked wait, flat under any load —
   # deliberate lab control so measured degradation is always OURS), 0% declines.
   payment-sim:
