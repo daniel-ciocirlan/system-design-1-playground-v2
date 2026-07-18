@@ -132,7 +132,7 @@ public final class CompositionRoot implements AutoCloseable {
                 claimIsolation, idempotencyStore, objectMapper,
                 // a duplicate must outwait the original's worst case at the gateway
                 config.paymentTimeoutMs() + 1_000);
-        HoldService holdService = new HoldService(jdbi, cacheClient, eventRepository, seatRepository,
+        HoldService holdService = new HoldService(jdbi, cacheClient, readRouter, eventRepository, seatRepository,
                 sectionRepository, holdRepository, claimIsolation,
                 java.time.Duration.ofSeconds(config.holdsTtlSeconds()), config.sweeperBatchSize());
         WebhookDeliveryService webhookDelivery = new WebhookDeliveryService(jdbi, outboxRepository, metrics,

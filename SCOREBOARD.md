@@ -14,9 +14,10 @@ Everything before S8 was armor-forging — and at S8 the boss came. One event, t
 whole crowd in minute one. **The armor held:** 2,535 tickets sold exactly once in
 every run, through session detonations, a double-charge relapse, a reconciler
 race, a pool-budget lockout, and a payment-provider brownout. What remains is
-physics — and at S9 the first law arrived: a copy of the data is always a copy
-of the **past**. Caching, tenancy, and geography are next, and every one of them
-answers to the S0 baseline at the end.
+physics — and it has begun: S9 delivered the first law (a copy of the data is
+always a copy of the **past**) and S10 compounded it (two copies, each handled
+correctly, can lie longer together than either alone). Tenancy and geography
+are next, and every station answers to the S0 baseline at the end.
 
 ```mermaid
 flowchart LR
@@ -27,8 +28,8 @@ flowchart LR
     classDef done fill:#16a34a,stroke:#14532d,color:#f0fdf4
     classDef todo fill:#e2e8f0,stroke:#94a3b8,color:#334155
     classDef slain fill:#166534,stroke:#facc15,color:#fef9c3
-    class S0,S1,S2,S3,S4,S5,S6,S7,S9 done
-    class S10,S11,S12 todo
+    class S0,S1,S2,S3,S4,S5,S6,S7,S9,S10 done
+    class S11,S12 todo
     class S8 slain
 ```
 
@@ -46,6 +47,7 @@ flowchart LR
 | **S7** | split a 1M-row column on a running system | the one-transaction migration held **ACCESS EXCLUSIVE for 10.9s** (pool queued 73 deep, starvation spread to unrelated routes), then the mixed-version window burned every login: **715 failed requests, login success 2%** | expand→migrate→contract under continuous load: five rolling deploys + a **1M-row online backfill in 78s** + a **rehearsed rollback** — **0 failed requests**, booking p99 peaked at 227ms (budget 250), pool waiting zero throughout. Bonus honesty: `forced_relogins: 27` — zero downtime and "everyone got logged out" are both true |
 | **S8** | **THE SPIKE** — one drop (2,535 tickets), the whole crowd in minute one; plus round-robin vs every piece of in-process state | in-memory sessions × round-robin: **1 login, 20 requests → 10×200/10×401 exactly** (relogin churn 2.8/s while http_req_failed read 0.00%); memory idempotency × replicas: the S4 retry storm drew blood again — **one intent, two CONFIRMED bookings, two charges**; the gauntlet then caught **our own scale-out bug** (two reconcilers, one booking, two payments) | sessions in the DB (V11) → **forced_relogins: 0** through a rolling restart, any replica serves anyone (ip_hash retired); memory store **deleted**; reconciler row-locked + V12 money constraint → **15/15**. The boss, measured: 1@500 = 4.64% failed → 2@500 = **0.00%**; 4@800 < 2@800 (the plateau inverts — regimes, not vibes); a 2s PSP brownout mid-drop → 2,535 × 502 → **all reconciled, zero lost money**; and **2,535 tickets sold exactly once in every run**. The armor held |
 | **S9** | book a seat, then immediately ask availability whether it is still free — with reads on a streaming replica and 5s of replication lag | **20/20** immediate reads said the just-paid-for seat was **AVAILABLE**, staleness window pinned at the lag (5.0s). The trap, measured: with lag off, **0/10** — an idle same-host replica usually wins the race, which is exactly why this ships and then burns | read-your-writes via a WAL-position token: **0/1,000** stale reads under the same 5s lag (a client that drops its token: 5/5 stale, **by design** — no claim, no guarantee). The win: **7,805/7,805 routed reads (100%)** left the primary during the 2m baseline, availability p95 16.9→**15.05ms**, booking p95 119.65 (token mint ≈ free); kill the replica and reads **fall back, zero failures**. Gauntlet **16/16** |
+| **S10** | cache the hot reads — then sell tickets behind the cache, expire a hot key under a crowd, and compose the cache with the lagging replica | the win first: **18,123 → 38 db reads** (477×), hit ratio **99.80%**, availability p99 **28.8 → 5.2ms** at 300 rps. Then the burns: a booked seat offered to the public for **30.5s** (the full TTL), 7/7 phantom seats → 32 buyers = **32×409, 0 sales**; one key expiry under 64 readers = **64 database loads**; and the compounding coda — CORRECT invalidation + CORRECT routing = the refill cached the lagging replica's past, sale invisible for **32.6s**, worse than either layer alone | invalidation rides every availability-changing write, post-commit (booking, holds, sweeper, reconciler): sale visible to a tokenless read in **28.8ms**, phantom inventory **0/7**; single-flight + TTL jitter: the herd collapses **64 → 2** loads (one per app replica); and floor-gated fills — each invalidation stores its write's WAL position, refills must read at-or-past it: coda **32.6s → 0.4s**. Booking p95 pays **+1.7ms** for all of it (119.65 → 121.31). The gauntlet re-tripped on S9's weapon (the cache made tokenless reads fresh — the proof moved below the cache) and closed **17/17** |
 
 ## Say it in a design review
 
@@ -92,3 +94,12 @@ What each station leaves you able to argue — with the evidence to back it:
   Freshness is per-request, priced (one primary trip when behind), and default-off
   — and the replica is capacity, never a dependency: losing it costs headroom,
   not availability."
+- **S10:** "A cache is a copy that admits it (the TTL is the admission), so the
+  design work is bounding the lie: writes invalidate their own keys post-commit,
+  misses are single-flight or they stampede the database they exist to protect,
+  and every fill must prove it read at-or-past the last invalidation — because
+  layers of copies compose: our correct invalidation plus our correct replica
+  routing re-cached the past and lied for a full TTL. Caching isn't a speedup
+  you sprinkle on; it's a consistency contract you operate — and each clause of
+  ours has a number: 477× fewer reads, 64→2 herd, 32.6s→0.4s staleness, +1.7ms
+  on the write."

@@ -1,6 +1,7 @@
 package com.rockthecode.ticketing.service;
 
 import com.rockthecode.ticketing.cache.CacheClient;
+import com.rockthecode.ticketing.db.ReadRouter;
 import com.rockthecode.ticketing.domain.Event;
 import com.rockthecode.ticketing.domain.EventStatus;
 import com.rockthecode.ticketing.domain.Hold;
@@ -35,6 +36,7 @@ public final class HoldService {
 
     private final Jdbi jdbi;
     private final CacheClient cache;
+    private final ReadRouter reads;
     private final EventRepository events;
     private final SeatRepository seats;
     private final SectionRepository sections;
@@ -43,11 +45,13 @@ public final class HoldService {
     private final Duration ttl;
     private final int sweepBatchSize;
 
-    public HoldService(Jdbi jdbi, CacheClient cache, EventRepository events, SeatRepository seats,
+    public HoldService(Jdbi jdbi, CacheClient cache, ReadRouter reads,
+                       EventRepository events, SeatRepository seats,
                        SectionRepository sections, HoldRepository holds,
                        TransactionIsolationLevel claimIsolation, Duration ttl, int sweepBatchSize) {
         this.jdbi = jdbi;
         this.cache = cache;
+        this.reads = reads;
         this.events = events;
         this.seats = seats;
         this.sections = sections;
@@ -70,7 +74,7 @@ public final class HoldService {
             throw translateHoldFailure(e);
         }
         // a hold takes inventory off the public map as surely as a sale does
-        cache.invalidate(EventService.availabilityKey(eventId));
+        cache.invalidate(EventService.availabilityKey(eventId), reads.mintToken());
         return view;
     }
 
@@ -162,7 +166,7 @@ public final class HoldService {
             return null;
         });
         if (releasedEventId != null) {
-            cache.invalidate(EventService.availabilityKey(releasedEventId));
+            cache.invalidate(EventService.availabilityKey(releasedEventId), reads.mintToken());
         }
     }
 
@@ -191,8 +195,10 @@ public final class HoldService {
             return new SweepOutcome(expired.size(), eventIds);
         });
         // the second clock frees inventory too, so it invalidates too — post-commit
+        // (one floor mint covers the whole batch: it is >= every commit in it)
+        String floor = outcome.eventIds().isEmpty() ? null : reads.mintToken();
         for (long eventId : outcome.eventIds()) {
-            cache.invalidate(EventService.availabilityKey(eventId));
+            cache.invalidate(EventService.availabilityKey(eventId), floor);
         }
         return outcome.released();
     }

@@ -76,8 +76,10 @@ public final class EventService {
             cache.recordBypass();
             return toJson(getAvailability(eventId, consistencyToken));
         }
+        // the fill reads at-or-past the key's freshness floor — the S9 token
+        // machinery, reused: the floor is "the cache's own last known write"
         return cache.readThrough(availabilityKey(eventId),
-                () -> toJson(getAvailability(eventId, null)));
+                floor -> toJson(getAvailability(eventId, floor)));
     }
 
     /** The event-detail response, cache-aside — same policy as availability. */
@@ -87,7 +89,7 @@ public final class EventService {
             return toJson(getEvent(eventId, consistencyToken));
         }
         return cache.readThrough(eventKey(eventId),
-                () -> toJson(getEvent(eventId, null)));
+                floor -> toJson(getEvent(eventId, floor)));
     }
 
     private String toJson(Object value) {

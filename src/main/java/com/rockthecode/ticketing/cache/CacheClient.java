@@ -10,7 +10,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Supplier;
+import java.util.function.Function;
 
 /**
  * Cache-aside over Redis, hand-rolled: look in the cache, on a miss load from
@@ -66,10 +66,16 @@ public final class CacheClient implements AutoCloseable {
      * loads per PROCESS and everyone else waits for its fill — a herd of two
      * (one per app replica). Collapsing those two needs a distributed lock:
      * a named door, deliberately not opened for a 2x.
+     *
+     * The loader receives the key's FRESHNESS FLOOR (or null): the WAL position
+     * stored by the last invalidation. A fill that reads at-or-past the floor
+     * can never re-cache the pre-write past — without it, a correct invalidation
+     * followed by a fill from the lagging replica pins staleness for a full TTL
+     * (measured: 32.6s — worse than no invalidation over no cache).
      */
-    public String readThrough(String key, Supplier<String> loader) {
+    public String readThrough(String key, Function<String, String> loader) {
         if (jedis == null) {
-            return loader.get();
+            return loader.apply(null);
         }
         String cached = get(key);
         if (cached != null) {
@@ -99,13 +105,23 @@ public final class CacheClient implements AutoCloseable {
         return fill(key, loader);
     }
 
-    /** Deletes a key because a write made it wrong. A failed delete is logged, not thrown — the TTL is the backstop. */
-    public void invalidate(String key) {
+    /**
+     * Deletes a key because a write made it wrong, and records the write's WAL
+     * position as the key's freshness floor: whoever refills must read a
+     * database state at-or-past it. A failed delete is logged, not thrown —
+     * the TTL is the backstop.
+     */
+    public void invalidate(String key, String floorToken) {
         if (jedis == null) {
             return;
         }
         try {
             jedis.del(key);
+            if (floorToken != null) {
+                // outlives the entry it guards (2x TTL): a floor that expired
+                // early would let a late fill quietly resurrect the past
+                jedis.setex(floorKey(key), ttlSeconds * 2, floorToken);
+            }
             metrics.increment("cache_invalidations_total");
         } catch (RuntimeException e) {
             metrics.increment("cache_errors_total");
@@ -113,11 +129,15 @@ public final class CacheClient implements AutoCloseable {
         }
     }
 
-    private String fill(String key, Supplier<String> loader) {
+    private String fill(String key, Function<String, String> loader) {
         metrics.increment("cache_fills_total");
-        String loaded = loader.get();
+        String loaded = loader.apply(get(floorKey(key)));
         put(key, loaded);
         return loaded;
+    }
+
+    private static String floorKey(String key) {
+        return "floor:" + key;
     }
 
     private static void awaitQuietly(CountDownLatch latch) {

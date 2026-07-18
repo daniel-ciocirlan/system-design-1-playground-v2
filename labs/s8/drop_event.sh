@@ -53,3 +53,8 @@ ID=$("${PSQL[@]}" -c "select id from events where name = 'THE DROP'")
 SEATS=$("${PSQL[@]}" -c "select count(*) from seats where event_id = $ID")
 STANDING=$("${PSQL[@]}" -c "select coalesce(sum(standing_capacity),0) from sections where event_id = $ID")
 echo "THE DROP: event $ID — $SEATS seats + $STANDING standing, all on sale"
+
+# S10: this script writes AROUND the app (raw SQL), so it must invalidate
+# around the app too — out-of-band writes need out-of-band invalidation, or
+# the cache keeps serving the world that existed before this script ran.
+docker compose exec -T redis redis-cli del "avail:$ID" "event:$ID" >/dev/null 2>&1 || true

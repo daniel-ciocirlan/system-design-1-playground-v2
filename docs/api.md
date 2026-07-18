@@ -47,9 +47,10 @@ Tokens are opaque; do not parse them. See `docs/security.md` for the threat mode
   create/confirm/release) answers with an `X-Consistency-Token` header. It is
   opaque — hold on to the newest one and send it back on subsequent reads, and
   those reads are guaranteed to include your write. Reads without a token may be
-  served from a replica and can briefly trail reality (normally by milliseconds);
-  that is fine for browsing and exactly wrong right after you paid. A malformed
-  token is treated conservatively (the read is served fresh), never an error.
+  served from a replica or a cache and can briefly trail reality (normally by
+  milliseconds; sales and holds invalidate the cache immediately); that is fine
+  for browsing and exactly wrong right after you paid. A malformed token is
+  treated conservatively (the read is served fresh), never an error.
 
 ## Endpoints
 

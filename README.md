@@ -19,7 +19,7 @@ own container.
 ## Run it
 
 ```bash
-docker compose up --build -d     # postgres + streaming replica + payment-sim + partner-sink + nginx + app-blue/app-green
+docker compose up --build -d     # postgres + streaming replica + redis + payment-sim + partner-sink + nginx + app-blue/app-green
 ./gradlew seed                   # deterministic catalog: 50 events, ~62k seats + standing, 200 customers, partial sales
 open http://localhost:8080          # demo storefront (log in: ada@example.com / demo)
 curl localhost:8080/v1/events | jq  # or browse the API directly
@@ -109,6 +109,8 @@ flowchart TD
     RR -->|"routed reads"| RP[("postgres-replica<br/>streaming replication, hot standby")]
     RR --> P
     P -.->|WAL| RP
+    S --> CA["CacheClient (S10)<br/>cache-aside + invalidation + single-flight"]
+    CA --> RD[("redis<br/>hot-read responses, TTL + floor tokens")]
     S -->|"charge (synchronous, no txn held)"| G["payment-sim<br/>fake gateway, pinned 100ms"]
     M["Prometheus + Grafana<br/>(profile obs)"] -.->|"pull /metrics every 5s, per replica"| H1
     M -.-> H2
@@ -137,6 +139,24 @@ and session lookups never route. The replica is capacity, not a dependency: if
 it is down, routed reads fall back to the primary and a counter records the
 save. `./labs/s9/lag.sh 5s` makes the staleness physics visible on demand;
 `./labs/s9/stale_read.sh` measures them.
+
+**The cache (since S10):** the two hot reads — availability and event detail —
+are cache-aside in Redis via a hand-rolled
+[`CacheClient`](src/main/java/com/rockthecode/ticketing/cache/CacheClient.java)
+(plain Jedis — the **one new dependency** this station adds; no Spring Cache,
+no annotations). What's cached is the serialized *response* (`avail:{id}`,
+`event:{id}`), TTL `cache.ttl-seconds` with ±10% jitter. Three rules keep it
+honest, each earned by a measured failure: **every availability-changing write
+invalidates its key post-commit** (booking, holds, the sweeper, the reconciler
+— a sale is visible to the very next read, not TTL-later); **misses are
+single-flight** (one loader per key per process — a 64-reader expiry herd
+collapses to one load per app replica); and **fills are floor-gated** — each
+invalidation stores the write's WAL position, and the refill must read
+at-or-past it, so a fill from the lagging replica can never re-cache the
+pre-sale past (the S9 token, reused as the cache's own freshness proof).
+Token-carrying reads bypass the cache entirely; a dead Redis degrades into
+misses, never failures. `labs/s10/` stages the burn, the stampede, and the
+replica×cache compounding coda.
 
 **Deploys:** `./deploy.sh` is a health-gated rolling replace — build, then per
 replica: recreate → wait for its own `/ready` → `nginx -s reload` (re-resolve the
@@ -205,6 +225,8 @@ path. Validation is fail-fast and reports **all** problems at once.
 | `db.replica-url` | no | — | the streaming replica; absent = every read runs on the primary |
 | `db.replica-pool-size` | no | `10` | read-only pool; boot succeeds even if the replica is down |
 | `reads.route` | no | `primary` | `primary` \| `replica` \| `ryw` — where routed reads run; `ryw` honors `X-Consistency-Token` (read-your-writes) |
+| `cache.url` | no | — | Redis for cache-aside on availability + event detail; absent = no cache |
+| `cache.ttl-seconds` | no | `30` | the honesty knob: the oldest answer the cache may serve (±10% jitter); invalidation usually beats it |
 | `http.port` | no | `8080` | |
 | `log.level` | no | `INFO` | applied to the root logger at boot |
 | `payment.base-url` | no | `http://localhost:9090` | the payment gateway (payment-sim) |

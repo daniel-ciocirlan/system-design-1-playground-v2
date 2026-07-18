@@ -132,7 +132,7 @@ class CacheIT {
                     ready.countDown();
                     try {
                         go.await();
-                        cache.readThrough("singleflight-test", () -> {
+                        cache.readThrough("singleflight-test", floor -> {
                             loads.incrementAndGet();
                             sleep(150); // wide enough that every thread arrives mid-fill
                             return "the answer";
@@ -172,7 +172,7 @@ class CacheIT {
         Metrics metrics = new Metrics();
         // port 1: nothing listens there — every operation fails fast
         try (CacheClient dead = new CacheClient("redis://localhost:1", 30, metrics)) {
-            String result = dead.readThrough("any-key", () -> "loaded anyway");
+            String result = dead.readThrough("any-key", floor -> "loaded anyway");
             assertEquals("loaded anyway", result, "a broken cache is a slow system, not a down one");
         }
         assertTrue(metrics.render().contains("cache_errors_total"),

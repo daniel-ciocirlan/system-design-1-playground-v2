@@ -219,7 +219,7 @@ public final class BookingService {
                     claim.bookingId(), customerId, eventId, confirmation.seatIds(), standing, claim.total());
             // invalidation rides AFTER the commit, never inside it: the cache must
             // not learn about a sale the transaction could still roll back
-            cache.invalidate(EventService.availabilityKey(eventId));
+            cache.invalidate(EventService.availabilityKey(eventId), reads.mintToken());
             return new BookingResult.Fresh(confirmation, responseBody);
         }
 
@@ -238,7 +238,7 @@ public final class BookingService {
         });
         log.info("booking failed (payment declined): bookingId={}, customerId={}, eventId={}",
                 claim.bookingId(), customerId, eventId);
-        cache.invalidate(EventService.availabilityKey(eventId));
+        cache.invalidate(EventService.availabilityKey(eventId), reads.mintToken());
         throw new PaymentDeclinedException(claim.bookingId());
     }
 
@@ -415,7 +415,7 @@ public final class BookingService {
                     completeConfirm(handle, holdId, claim, charge.paymentId(), customerId));
             log.info("hold confirmed: holdId={}, bookingId={}, customerId={}, totalMinorUnits={}",
                     holdId, claim.bookingId(), customerId, claim.total());
-            cache.invalidate(EventService.availabilityKey(claim.eventId()));
+            cache.invalidate(EventService.availabilityKey(claim.eventId()), reads.mintToken());
             return confirmation;
         }
 
@@ -587,7 +587,7 @@ public final class BookingService {
             return false;
         }
         // the second clock changed the map too — it invalidates like any writer
-        cache.invalidate(EventService.availabilityKey(settledEventId));
+        cache.invalidate(EventService.availabilityKey(settledEventId), reads.mintToken());
         return true;
     }
 
