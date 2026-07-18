@@ -54,7 +54,8 @@ class LastSeatRaceIT {
                 0, "INFO", TestPaymentSim.baseUrl(), 1_000, "READ_COMMITTED",
                 300, 60_000, 100, 1_000, 60_000, 50, 3);
         root = CompositionRoot.create(config);
-        bookings = new BookingService(root.jdbi(), root.readRouter(), new EventRepository(), new SeatRepository(),
+        bookings = new BookingService(root.jdbi(), root.readRouter(), root.cacheClient(),
+                new EventRepository(), new SeatRepository(),
                 new SectionRepository(), new BookingRepository(), new PaymentRepository(),
                 new HoldRepository(), new OutboxRepository(),
                 new PaymentGateway(TestPaymentSim.baseUrl(), 1_000, root.objectMapper()),

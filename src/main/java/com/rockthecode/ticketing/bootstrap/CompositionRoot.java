@@ -126,13 +126,13 @@ public final class CompositionRoot implements AutoCloseable {
                 eventRepository, seatRepository, sectionRepository, organizerRepository);
         var claimIsolation =
                 org.jdbi.v3.core.transaction.TransactionIsolationLevel.valueOf(config.bookingIsolationLevel());
-        BookingService bookingService = new BookingService(jdbi, readRouter, eventRepository, seatRepository,
+        BookingService bookingService = new BookingService(jdbi, readRouter, cacheClient, eventRepository, seatRepository,
                 sectionRepository, bookingRepository, paymentRepository, holdRepository, outboxRepository,
                 paymentGateway,
                 claimIsolation, idempotencyStore, objectMapper,
                 // a duplicate must outwait the original's worst case at the gateway
                 config.paymentTimeoutMs() + 1_000);
-        HoldService holdService = new HoldService(jdbi, eventRepository, seatRepository,
+        HoldService holdService = new HoldService(jdbi, cacheClient, eventRepository, seatRepository,
                 sectionRepository, holdRepository, claimIsolation,
                 java.time.Duration.ofSeconds(config.holdsTtlSeconds()), config.sweeperBatchSize());
         WebhookDeliveryService webhookDelivery = new WebhookDeliveryService(jdbi, outboxRepository, metrics,

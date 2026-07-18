@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rockthecode.ticketing.auth.Tokens;
 import com.rockthecode.ticketing.domain.BookingConfirmation;
 import com.rockthecode.ticketing.domain.BookingStatus;
+import com.rockthecode.ticketing.cache.CacheClient;
 import com.rockthecode.ticketing.db.ReadRouter;
 import com.rockthecode.ticketing.idempotency.IdempotencyStore;
 import com.rockthecode.ticketing.domain.CustomerBooking;
@@ -48,6 +49,7 @@ public final class BookingService {
 
     private final Jdbi jdbi;
     private final ReadRouter reads;
+    private final CacheClient cache;
     private final EventRepository events;
     private final SeatRepository seats;
     private final SectionRepository sections;
@@ -63,7 +65,7 @@ public final class BookingService {
     // up with 409 IN_FLIGHT — must exceed the gateway's worst case (timeout + margin)
     private final long replayWaitMs;
 
-    public BookingService(Jdbi jdbi, ReadRouter reads,
+    public BookingService(Jdbi jdbi, ReadRouter reads, CacheClient cache,
                           EventRepository events, SeatRepository seats,
                           SectionRepository sections, BookingRepository bookings,
                           PaymentRepository payments, HoldRepository holds, OutboxRepository outbox,
@@ -73,6 +75,7 @@ public final class BookingService {
                           long replayWaitMs) {
         this.jdbi = jdbi;
         this.reads = reads;
+        this.cache = cache;
         this.events = events;
         this.seats = seats;
         this.sections = sections;
@@ -214,6 +217,9 @@ public final class BookingService {
             // why: logged after COMMIT — a booking is only news once it is durable.
             log.info("booking confirmed: bookingId={}, customerId={}, eventId={}, seats={}, standing={}, totalMinorUnits={}",
                     claim.bookingId(), customerId, eventId, confirmation.seatIds(), standing, claim.total());
+            // invalidation rides AFTER the commit, never inside it: the cache must
+            // not learn about a sale the transaction could still roll back
+            cache.invalidate(EventService.availabilityKey(eventId));
             return new BookingResult.Fresh(confirmation, responseBody);
         }
 
@@ -232,6 +238,7 @@ public final class BookingService {
         });
         log.info("booking failed (payment declined): bookingId={}, customerId={}, eventId={}",
                 claim.bookingId(), customerId, eventId);
+        cache.invalidate(EventService.availabilityKey(eventId));
         throw new PaymentDeclinedException(claim.bookingId());
     }
 
@@ -408,6 +415,7 @@ public final class BookingService {
                     completeConfirm(handle, holdId, claim, charge.paymentId(), customerId));
             log.info("hold confirmed: holdId={}, bookingId={}, customerId={}, totalMinorUnits={}",
                     holdId, claim.bookingId(), customerId, claim.total());
+            cache.invalidate(EventService.availabilityKey(claim.eventId()));
             return confirmation;
         }
 
@@ -519,12 +527,12 @@ public final class BookingService {
         // connection on someone else's computer (the same rule as the charge itself)
         var charge = gateway.lookupCharge("booking-" + bookingId);
 
-        return Boolean.TRUE.equals(jdbi.inTransaction(handle -> {
+        Long settledEventId = jdbi.inTransaction(handle -> {
             // FOR UPDATE: the twin replica's reconciler may hold this same booking —
             // whoever locks second must re-read the OUTCOME, not the stale scan
             var booking = bookings.findByIdForUpdate(handle, bookingId).orElse(null);
             if (booking == null || booking.status() != BookingStatus.PENDING) {
-                return false; // someone settled it between our scan and now — fine
+                return null; // someone settled it between our scan and now — fine
             }
             var hold = holds.findByBookingId(handle, bookingId);
 
@@ -573,8 +581,14 @@ public final class BookingService {
                 log.info("reconciled booking {}: gateway has {} — failed and released", bookingId,
                         charge.isPresent() ? "a DECLINED charge" : "no record of a charge");
             }
-            return true;
-        }));
+            return booking.eventId();
+        });
+        if (settledEventId == null) {
+            return false;
+        }
+        // the second clock changed the map too — it invalidates like any writer
+        cache.invalidate(EventService.availabilityKey(settledEventId));
+        return true;
     }
 
     /** The announcement rides the settle transaction: fact and "tell the partner" commit together. */

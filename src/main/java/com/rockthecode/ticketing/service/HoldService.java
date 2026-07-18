@@ -1,5 +1,6 @@
 package com.rockthecode.ticketing.service;
 
+import com.rockthecode.ticketing.cache.CacheClient;
 import com.rockthecode.ticketing.domain.Event;
 import com.rockthecode.ticketing.domain.EventStatus;
 import com.rockthecode.ticketing.domain.Hold;
@@ -33,6 +34,7 @@ public final class HoldService {
     private static final Logger log = LoggerFactory.getLogger(HoldService.class);
 
     private final Jdbi jdbi;
+    private final CacheClient cache;
     private final EventRepository events;
     private final SeatRepository seats;
     private final SectionRepository sections;
@@ -41,10 +43,11 @@ public final class HoldService {
     private final Duration ttl;
     private final int sweepBatchSize;
 
-    public HoldService(Jdbi jdbi, EventRepository events, SeatRepository seats,
+    public HoldService(Jdbi jdbi, CacheClient cache, EventRepository events, SeatRepository seats,
                        SectionRepository sections, HoldRepository holds,
                        TransactionIsolationLevel claimIsolation, Duration ttl, int sweepBatchSize) {
         this.jdbi = jdbi;
+        this.cache = cache;
         this.events = events;
         this.seats = seats;
         this.sections = sections;
@@ -59,12 +62,16 @@ public final class HoldService {
                            List<Long> seatIds, List<StandingOrder> standing, long totalMinorUnits) {}
 
     public HoldView create(long customerId, long eventId, List<Long> seatIds, List<StandingOrder> standing) {
+        HoldView view;
         try {
-            return jdbi.inTransaction(claimIsolation, handle ->
+            view = jdbi.inTransaction(claimIsolation, handle ->
                     createInTxn(handle, customerId, eventId, seatIds, standing));
         } catch (RuntimeException e) {
             throw translateHoldFailure(e);
         }
+        // a hold takes inventory off the public map as surely as a sale does
+        cache.invalidate(EventService.availabilityKey(eventId));
+        return view;
     }
 
     private HoldView createInTxn(Handle handle, long customerId, long eventId,
@@ -129,7 +136,7 @@ public final class HoldService {
 
     /** Releasing an already-released/expired hold is a no-op — DELETE is idempotent. */
     public void release(long customerId, long holdId) {
-        jdbi.useTransaction(handle -> {
+        Long releasedEventId = jdbi.inTransaction(handle -> {
             Hold hold = holds.findByIdForUpdate(handle, holdId)
                     .orElseThrow(() -> new NotFoundException("hold " + holdId + " not found"));
             if (hold.customerId() != customerId) {
@@ -149,28 +156,45 @@ public final class HoldService {
                     holds.deleteLines(handle, holdId);
                     holds.updateStatus(handle, holdId, "RELEASED");
                     log.info("hold released: holdId={}, customerId={}", holdId, customerId);
+                    return hold.eventId(); // inventory came back — the map changed
                 }
             }
+            return null;
         });
+        if (releasedEventId != null) {
+            cache.invalidate(EventService.availabilityKey(releasedEventId));
+        }
     }
+
+    private record SweepOutcome(int released, List<Long> eventIds) {}
 
     /**
      * One sweep pass: expired ACTIVE holds (payment-free ones — a hold mid-payment
      * belongs to the reconciler) give their inventory back. Returns holds released.
      */
     public int sweepExpired() {
-        return jdbi.inTransaction(handle -> {
+        SweepOutcome outcome = jdbi.inTransaction(handle -> {
             List<Long> expired = holds.expiredHoldIds(handle, sweepBatchSize);
             for (long holdId : expired) {
                 seats.releaseHeldSeats(handle, holdId);
                 holds.deleteLines(handle, holdId);
                 holds.updateStatus(handle, holdId, "EXPIRED");
             }
-            if (!expired.isEmpty()) {
-                log.info("hold sweep: released {} expired hold(s): {}", expired.size(), expired);
+            if (expired.isEmpty()) {
+                return new SweepOutcome(0, List.of());
             }
-            return expired.size();
+            log.info("hold sweep: released {} expired hold(s): {}", expired.size(), expired);
+            List<Long> eventIds = handle.createQuery(
+                            "select distinct event_id from holds where id in (<ids>)")
+                    .bindList("ids", expired)
+                    .mapTo(Long.class).list();
+            return new SweepOutcome(expired.size(), eventIds);
         });
+        // the second clock frees inventory too, so it invalidates too — post-commit
+        for (long eventId : outcome.eventIds()) {
+            cache.invalidate(EventService.availabilityKey(eventId));
+        }
+        return outcome.released();
     }
 
     /** 40001/40P01 = raced, retry; 23505 = the hold_seats unique index found another holder. */

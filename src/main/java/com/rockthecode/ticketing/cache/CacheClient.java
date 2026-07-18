@@ -5,6 +5,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import redis.clients.jedis.JedisPooled;
 
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 /**
@@ -25,6 +30,9 @@ public final class CacheClient implements AutoCloseable {
     private final JedisPooled jedis; // null = cache disabled, every read misses through
     private final Metrics metrics;
     private final int ttlSeconds;
+    // single-flight registry: at most ONE loader per key per process; latecomers
+    // wait on the leader's latch instead of running their own database load
+    private final ConcurrentMap<String, CountDownLatch> inFlight = new ConcurrentHashMap<>();
 
     public CacheClient(String url, int ttlSeconds, Metrics metrics) {
         this.jedis = url == null ? null : new JedisPooled(url);
@@ -32,6 +40,9 @@ public final class CacheClient implements AutoCloseable {
         this.metrics = metrics;
         metrics.describe("cache_requests_total", "Cache lookups by outcome (hit/miss/bypass)");
         metrics.describe("cache_fills_total", "Loader executions — database reads made on behalf of the cache");
+        metrics.describe("cache_invalidations_total", "Keys deleted because a write changed their truth");
+        metrics.describe("cache_singleflight_waits_total",
+                "Misses that waited for another request's fill instead of loading");
         metrics.describe("cache_errors_total", "Redis operations that failed and were treated as misses");
         if (jedis != null) {
             log.info("cache client started: url={}, ttlSeconds={}", url, ttlSeconds);
@@ -47,7 +58,15 @@ public final class CacheClient implements AutoCloseable {
         metrics.increment("cache_requests_total", "result", "bypass");
     }
 
-    /** The whole cache-aside pattern, in one method: hit, or load-and-store. */
+    /**
+     * The whole cache-aside pattern, in one method: hit, or load-and-store —
+     * with single-flight on the load. When a hot key expires under a crowd,
+     * every reader misses at once; without this, every one of them runs the
+     * full database load (measured: 64 readers, 64 loads). With it, one leader
+     * loads per PROCESS and everyone else waits for its fill — a herd of two
+     * (one per app replica). Collapsing those two needs a distributed lock:
+     * a named door, deliberately not opened for a 2x.
+     */
     public String readThrough(String key, Supplier<String> loader) {
         if (jedis == null) {
             return loader.get();
@@ -58,10 +77,56 @@ public final class CacheClient implements AutoCloseable {
             return cached;
         }
         metrics.increment("cache_requests_total", "result", "miss");
+
+        CountDownLatch mine = new CountDownLatch(1);
+        CountDownLatch leader = inFlight.putIfAbsent(key, mine);
+        if (leader == null) {
+            try {
+                return fill(key, loader);
+            } finally {
+                inFlight.remove(key);
+                mine.countDown();
+            }
+        }
+        metrics.increment("cache_singleflight_waits_total");
+        awaitQuietly(leader);
+        String filled = get(key);
+        if (filled != null) {
+            return filled;
+        }
+        // the leader failed (or its entry was already invalidated) — load rather
+        // than loop; a herd of stragglers here means something worse is wrong
+        return fill(key, loader);
+    }
+
+    /** Deletes a key because a write made it wrong. A failed delete is logged, not thrown — the TTL is the backstop. */
+    public void invalidate(String key) {
+        if (jedis == null) {
+            return;
+        }
+        try {
+            jedis.del(key);
+            metrics.increment("cache_invalidations_total");
+        } catch (RuntimeException e) {
+            metrics.increment("cache_errors_total");
+            log.warn("cache invalidation failed for {} — entry stays until TTL: {}", key, e.getMessage());
+        }
+    }
+
+    private String fill(String key, Supplier<String> loader) {
         metrics.increment("cache_fills_total");
         String loaded = loader.get();
         put(key, loaded);
         return loaded;
+    }
+
+    private static void awaitQuietly(CountDownLatch latch) {
+        try {
+            // bounded: a stuck leader must not strand its waiters forever
+            latch.await(2, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private String get(String key) {
@@ -77,7 +142,11 @@ public final class CacheClient implements AutoCloseable {
 
     private void put(String key, String value) {
         try {
-            jedis.setex(key, ttlSeconds, value);
+            // why jitter: entries warmed together expire together, and synchronized
+            // expiry is a synchronized herd — ±10% decorrelates the timers
+            int jittered = ttlSeconds + ThreadLocalRandom.current()
+                    .nextInt(-ttlSeconds / 10, ttlSeconds / 10 + 1);
+            jedis.setex(key, Math.max(1, jittered), value);
         } catch (RuntimeException e) {
             metrics.increment("cache_errors_total");
             log.warn("cache put failed for {} — serving uncached: {}", key, e.getMessage());
