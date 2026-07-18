@@ -30,6 +30,7 @@ public final class QueueGauges {
     private final AtomicLong outboxOldestAgeSeconds = new AtomicLong();
     private final AtomicLong holdsActive = new AtomicLong();
     private final AtomicLong bookingsPending = new AtomicLong();
+    private final AtomicLong replicationLagSeconds = new AtomicLong();
 
     public QueueGauges(Jdbi jdbi, OutboxRepository outbox, HoldRepository holds,
                        BookingRepository bookings, Metrics metrics) {
@@ -43,11 +44,14 @@ public final class QueueGauges {
         metrics.describe("outbox_oldest_pending_age_seconds", "Age of the oldest undelivered outbox event");
         metrics.describe("holds_active", "Live holds currently owning inventory");
         metrics.describe("bookings_pending", "Bookings awaiting a payment outcome (unresolved money)");
+        metrics.describe("replication_replay_lag_seconds",
+                "How far behind the replica is replaying, as the primary sees it (0 = caught up or no replica)");
         metrics.gauge("outbox_pending", outboxPending::get);
         metrics.gauge("outbox_dead", outboxDead::get);
         metrics.gauge("outbox_oldest_pending_age_seconds", outboxOldestAgeSeconds::get);
         metrics.gauge("holds_active", holdsActive::get);
         metrics.gauge("bookings_pending", bookingsPending::get);
+        metrics.gauge("replication_replay_lag_seconds", replicationLagSeconds::get);
     }
 
     /** One refresh pass: a handful of count queries, on the sweeper's clock. */
@@ -59,6 +63,11 @@ public final class QueueGauges {
             outboxOldestAgeSeconds.set(stats.oldestPendingAgeSeconds());
             holdsActive.set(holds.countActive(handle));
             bookingsPending.set(bookings.countPending(handle));
+            // asked of the PRIMARY (pg_stat_replication) — the party that knows how
+            // far each follower has replayed; zero rows (no replica) reads as 0
+            replicationLagSeconds.set(handle.createQuery(
+                            "select coalesce(max(extract(epoch from replay_lag)), 0)::bigint from pg_stat_replication")
+                    .mapTo(Long.class).one());
         });
     }
 }

@@ -39,7 +39,7 @@ public record AppConfig(
 ) {
 
     private static final Set<String> LOG_LEVELS = Set.of("TRACE", "DEBUG", "INFO", "WARN", "ERROR");
-    private static final Set<String> READS_ROUTES = Set.of("primary", "replica");
+    private static final Set<String> READS_ROUTES = Set.of("primary", "replica", "ryw");
     private static final Set<String> ISOLATION_LEVELS =
             Set.of("READ_COMMITTED", "REPEATABLE_READ", "SERIALIZABLE");
 

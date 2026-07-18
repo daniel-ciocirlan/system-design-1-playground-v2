@@ -70,8 +70,8 @@ class VenueTemplateIT {
                     "the same physical chair is sold per show, not globally");
         });
 
-        assertEquals(4, events.getAvailability(first.eventId()).availableCapacity() + 1);
-        assertEquals(4, events.getAvailability(second.eventId()).availableCapacity());
+        assertEquals(4, events.getAvailability(first.eventId(), null).availableCapacity() + 1);
+        assertEquals(4, events.getAvailability(second.eventId(), null).availableCapacity());
     }
 
     /**
@@ -83,7 +83,7 @@ class VenueTemplateIT {
         var event = Fixtures.smallEvent(root.jdbi(), 2, 2500);
         Fixtures.standingSection(root.jdbi(), event.eventId(), event.tierId(), 3);
 
-        EventAvailability availability = events.getAvailability(event.eventId());
+        EventAvailability availability = events.getAvailability(event.eventId(), null);
         JsonNode actual = root.objectMapper().readTree(
                 root.objectMapper().writeValueAsString(availability));
 

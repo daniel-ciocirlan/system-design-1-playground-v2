@@ -3,6 +3,7 @@ package com.rockthecode.ticketing.http;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rockthecode.ticketing.auth.BearerAuth;
+import com.rockthecode.ticketing.db.ReadRouter;
 import com.rockthecode.ticketing.domain.StandingOrder;
 import com.rockthecode.ticketing.http.dto.BookingRequest;
 import com.rockthecode.ticketing.service.BookingService;
@@ -22,13 +23,15 @@ public final class HoldController {
     private final HoldService holdService;
     private final BookingService bookings;
     private final BearerAuth auth;
+    private final ReadRouter readRouter;
     private final ObjectMapper objectMapper;
 
     public HoldController(HoldService holdService, BookingService bookings,
-                          BearerAuth auth, ObjectMapper objectMapper) {
+                          BearerAuth auth, ReadRouter readRouter, ObjectMapper objectMapper) {
         this.holdService = holdService;
         this.bookings = bookings;
         this.auth = auth;
+        this.readRouter = readRouter;
         this.objectMapper = objectMapper;
     }
 
@@ -43,12 +46,16 @@ public final class HoldController {
                         .map(item -> new StandingOrder(item.sectionId(), item.quantity()))
                         .toList();
         ctx.status(201).json(holdService.create(customerId, eventId, seatIds, standing));
+        // every write that changes availability mints a token — a hold takes
+        // seats off the map just as surely as a sale does
+        BookingController.mintConsistencyToken(ctx, readRouter);
     }
 
     public void confirm(Context ctx) {
         long customerId = auth.requireCustomer(ctx);
         long holdId = Params.pathLong(ctx, "id");
         ctx.status(201).json(bookings.confirmHold(customerId, holdId));
+        BookingController.mintConsistencyToken(ctx, readRouter);
     }
 
     public void release(Context ctx) {
@@ -56,6 +63,7 @@ public final class HoldController {
         long holdId = Params.pathLong(ctx, "id");
         holdService.release(customerId, holdId);
         ctx.status(204);
+        BookingController.mintConsistencyToken(ctx, readRouter);
     }
 
     private BookingRequest parseBody(Context ctx) {

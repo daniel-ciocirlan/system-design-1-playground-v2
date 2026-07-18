@@ -272,8 +272,8 @@ public final class BookingService {
 
     // a plain read, so it is routed like one — "my bookings" is exactly the page
     // a customer opens right after paying, which is why S9 cares about it
-    public List<CustomerBooking> bookingsForCustomer(long customerId) {
-        return reads.read(handle -> bookings.listForCustomer(handle, customerId));
+    public List<CustomerBooking> bookingsForCustomer(long customerId, String consistencyToken) {
+        return reads.read(consistencyToken, handle -> bookings.listForCustomer(handle, customerId));
     }
 
     /**

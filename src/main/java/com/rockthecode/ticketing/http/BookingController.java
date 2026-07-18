@@ -3,6 +3,7 @@ package com.rockthecode.ticketing.http;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rockthecode.ticketing.auth.BearerAuth;
+import com.rockthecode.ticketing.db.ReadRouter;
 import com.rockthecode.ticketing.domain.StandingOrder;
 import com.rockthecode.ticketing.http.dto.BookingRequest;
 import com.rockthecode.ticketing.service.BookingService;
@@ -21,11 +22,14 @@ public final class BookingController {
     private static final int MAX_TICKETS_PER_BOOKING = 10;
     private final BookingService bookings;
     private final BearerAuth auth;
+    private final ReadRouter readRouter;
     private final ObjectMapper objectMapper;
 
-    public BookingController(BookingService bookings, BearerAuth auth, ObjectMapper objectMapper) {
+    public BookingController(BookingService bookings, BearerAuth auth, ReadRouter readRouter,
+                             ObjectMapper objectMapper) {
         this.bookings = bookings;
         this.auth = auth;
+        this.readRouter = readRouter;
         this.objectMapper = objectMapper;
     }
 
@@ -50,11 +54,22 @@ public final class BookingController {
                     .header("Idempotency-Replayed", "true")
                     .result(replayed.responseBody());
         }
+        // the RYW handshake, write side: minted AFTER the settle committed, so a
+        // read carrying this token can never be served a past without this booking
+        mintConsistencyToken(ctx, readRouter);
     }
 
     public void myBookings(Context ctx) {
         long customerId = auth.requireCustomer(ctx);
-        ctx.json(bookings.bookingsForCustomer(customerId));
+        ctx.json(bookings.bookingsForCustomer(customerId, ctx.header(ReadRouter.TOKEN_HEADER)));
+    }
+
+    /** Stamps the response with the primary's post-commit WAL position (no replica = no header). */
+    static void mintConsistencyToken(Context ctx, ReadRouter readRouter) {
+        String token = readRouter.mintToken();
+        if (token != null) {
+            ctx.header(ReadRouter.TOKEN_HEADER, token);
+        }
     }
 
     private static String idempotencyKey(Context ctx) {

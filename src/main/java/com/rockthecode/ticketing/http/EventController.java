@@ -1,12 +1,17 @@
 package com.rockthecode.ticketing.http;
 
+import com.rockthecode.ticketing.db.ReadRouter;
 import com.rockthecode.ticketing.domain.Event;
 import com.rockthecode.ticketing.http.dto.EventPage;
 import com.rockthecode.ticketing.service.EventService;
 import com.rockthecode.ticketing.service.ValidationException;
 import io.javalin.http.Context;
 
-/** HTTP in, HTTP out. Parses input, delegates to the service, serializes the result. */
+/**
+ * HTTP in, HTTP out. Parses input, delegates to the service, serializes the result.
+ * Reads forward the caller's X-Consistency-Token (if any) so the read router can
+ * honor read-your-writes; clients that never write simply never send one.
+ */
 public final class EventController {
 
     private final EventService events;
@@ -30,7 +35,8 @@ public final class EventController {
 
         EventService.EventSlice slice = events.listEvents(limit,
                 cursor == null ? null : cursor.startsAt(),
-                cursor == null ? null : cursor.id());
+                cursor == null ? null : cursor.id(),
+                ctx.header(ReadRouter.TOKEN_HEADER));
 
         String nextCursor = null;
         if (slice.hasMore()) {
@@ -41,10 +47,10 @@ public final class EventController {
     }
 
     public void detail(Context ctx) {
-        ctx.json(events.getEvent(Params.pathLong(ctx, "id")));
+        ctx.json(events.getEvent(Params.pathLong(ctx, "id"), ctx.header(ReadRouter.TOKEN_HEADER)));
     }
 
     public void availability(Context ctx) {
-        ctx.json(events.getAvailability(Params.pathLong(ctx, "id")));
+        ctx.json(events.getAvailability(Params.pathLong(ctx, "id"), ctx.header(ReadRouter.TOKEN_HEADER)));
     }
 }

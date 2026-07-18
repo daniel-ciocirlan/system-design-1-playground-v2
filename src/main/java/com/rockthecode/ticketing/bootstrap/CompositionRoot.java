@@ -146,9 +146,9 @@ public final class CompositionRoot implements AutoCloseable {
                 new AuthController(jdbi, customerRepository, sessionStore, bearerAuth, objectMapper);
         EventController eventController = new EventController(eventService);
         BookingController bookingController =
-                new BookingController(bookingService, bearerAuth, objectMapper);
+                new BookingController(bookingService, bearerAuth, readRouter, objectMapper);
         HoldController holdController =
-                new HoldController(holdService, bookingService, bearerAuth, objectMapper);
+                new HoldController(holdService, bookingService, bearerAuth, readRouter, objectMapper);
         OrganizerController organizerController = new OrganizerController(eventService);
         HealthController healthController = new HealthController(dataSource, requestTracker);
 

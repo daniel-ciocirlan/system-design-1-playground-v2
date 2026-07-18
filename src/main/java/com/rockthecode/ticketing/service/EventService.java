@@ -50,8 +50,8 @@ public final class EventService {
     /** One page of events plus whether another page exists after it. */
     public record EventSlice(List<Event> items, boolean hasMore) {}
 
-    public EventSlice listEvents(int limit, Instant afterStartsAt, Long afterId) {
-        return reads.read(handle -> {
+    public EventSlice listEvents(int limit, Instant afterStartsAt, Long afterId, String consistencyToken) {
+        return reads.read(consistencyToken, handle -> {
             // why: fetch one row beyond the page — its presence answers "is there a
             // next page?" without a COUNT query or a trailing empty page.
             List<Event> rows = events.listPage(handle, afterStartsAt, afterId, limit + 1);
@@ -60,8 +60,8 @@ public final class EventService {
         });
     }
 
-    public EventDetail getEvent(long eventId) {
-        return reads.read(handle -> {
+    public EventDetail getEvent(long eventId, String consistencyToken) {
+        return reads.read(consistencyToken, handle -> {
             Event event = events.findById(handle, eventId)
                     .orElseThrow(() -> new NotFoundException("event " + eventId + " not found"));
             return new EventDetail(
@@ -72,8 +72,8 @@ public final class EventService {
         });
     }
 
-    public EventAvailability getAvailability(long eventId) {
-        return reads.read(handle -> {
+    public EventAvailability getAvailability(long eventId, String consistencyToken) {
+        return reads.read(consistencyToken, handle -> {
             events.findById(handle, eventId)
                     .orElseThrow(() -> new NotFoundException("event " + eventId + " not found"));
             return assemble(eventId,
@@ -84,8 +84,8 @@ public final class EventService {
         });
     }
 
-    public List<Event> eventsForOrganizer(long organizerId) {
-        return reads.read(handle -> {
+    public List<Event> eventsForOrganizer(long organizerId, String consistencyToken) {
+        return reads.read(consistencyToken, handle -> {
             if (!organizers.exists(handle, organizerId)) {
                 throw new NotFoundException("organizer " + organizerId + " not found");
             }

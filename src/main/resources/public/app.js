@@ -3,6 +3,7 @@
 
 let token = sessionStorage.getItem('token') || null;
 let customer = JSON.parse(sessionStorage.getItem('customer') || 'null');
+let consistencyToken = null;      // newest write's WAL position (S9 read-your-writes)
 let currentEvent = null;          // {id, name, venueName, startsAt, pricingTiers}
 let tierColors = {};              // tierId -> css color
 let tierPrices = {};              // tierId -> minor units
@@ -17,7 +18,12 @@ const fmtDate = (iso) => new Date(iso).toLocaleString(undefined,
 async function api(path, options = {}) {
   const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
   if (token) headers['Authorization'] = 'Bearer ' + token;
+  // read-your-writes: remember the newest token any write handed us and send it
+  // on every call — reads that carry it can never see a past without our booking
+  if (consistencyToken) headers['X-Consistency-Token'] = consistencyToken;
   const res = await fetch('/v1' + path, { ...options, headers });
+  const minted = res.headers.get('X-Consistency-Token');
+  if (minted) consistencyToken = minted;
   const body = res.status === 204 ? null : await res.json().catch(() => null);
   if (!res.ok) throw Object.assign(new Error(body?.message || res.statusText), { status: res.status, body });
   return body;

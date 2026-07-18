@@ -22,6 +22,9 @@ cd "$(dirname "$0")/../.."
 BASE="${BASE:-http://localhost:8080}"
 CYCLES="${CYCLES:-20}"
 PASS_TOKEN="${PASS_TOKEN:-1}"
+# the tokenless catch-up poll costs one full lag window per cycle — turn it off
+# (MEASURE_WINDOW=0) for big-CYCLES proof runs, where only the verdict matters
+MEASURE_WINDOW="${MEASURE_WINDOW:-1}"
 
 TOKEN=$(curl -s "$BASE/v1/auth/login" -H 'Content-Type: application/json' \
   -d '{"email":"ada@example.com","password":"demo"}' | python3 -c 'import json,sys;print(json.load(sys.stdin)["token"])')
@@ -67,12 +70,19 @@ for ((i = 0; i < CYCLES; i++)); do
   if [ "$STATUS" = "AVAILABLE" ]; then VERDICT="STALE"; anomalies=$((anomalies + 1)); fi
 
   # tokenless polls until the replica catches up = the anonymous-browser window
-  WINDOW="0.0s"
-  if [ "$(seat_status "$EVENT" "$SEAT" "")" = "AVAILABLE" ]; then
-    while [ "$(seat_status "$EVENT" "$SEAT" "")" = "AVAILABLE" ]; do sleep 0.2; done
-    WINDOW=$(python3 -c "import time; print(f'{time.time() - $T0:.1f}s')")
+  WINDOW="-"
+  if [ "$MEASURE_WINDOW" = "1" ]; then
+    WINDOW="0.0s"
+    if [ "$(seat_status "$EVENT" "$SEAT" "")" = "AVAILABLE" ]; then
+      while [ "$(seat_status "$EVENT" "$SEAT" "")" = "AVAILABLE" ]; do sleep 0.2; done
+      WINDOW=$(python3 -c "import time; print(f'{time.time() - $T0:.1f}s')")
+    fi
   fi
-  printf '%5s | seat %-6s | %-9s %s | %s\n' "$i" "$SEAT" "$STATUS" "($VERDICT)" "$WINDOW"
+  if [ "$CYCLES" -le 50 ]; then
+    printf '%5s | seat %-6s | %-9s %s | %s\n' "$i" "$SEAT" "$STATUS" "($VERDICT)" "$WINDOW"
+  elif [ $(( (i + 1) % 100 )) -eq 0 ]; then
+    echo "  ...$((i + 1))/$CYCLES cycles, $anomalies anomalies so far"
+  fi
 done
 
 echo

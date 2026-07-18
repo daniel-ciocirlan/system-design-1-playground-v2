@@ -1,5 +1,6 @@
 package com.rockthecode.ticketing.http;
 
+import com.rockthecode.ticketing.db.ReadRouter;
 import com.rockthecode.ticketing.http.dto.EventList;
 import com.rockthecode.ticketing.service.EventService;
 import io.javalin.http.Context;
@@ -14,6 +15,7 @@ public final class OrganizerController {
     }
 
     public void listEvents(Context ctx) {
-        ctx.json(new EventList(events.eventsForOrganizer(Params.pathLong(ctx, "id"))));
+        ctx.json(new EventList(events.eventsForOrganizer(Params.pathLong(ctx, "id"),
+                ctx.header(ReadRouter.TOKEN_HEADER))));
     }
 }
