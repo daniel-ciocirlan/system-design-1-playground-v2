@@ -43,6 +43,13 @@ Tokens are opaque; do not parse them. See `docs/security.md` for the threat mode
 - Timestamps are ISO-8601 UTC strings (`2026-08-01T19:30:00Z`).
 - Every response carries an `X-Correlation-Id` header (echoed from the request or
   generated). Quote it when reporting a problem — it keys our server-side logs.
+- **Read-your-writes:** every write that changes availability (booking, hold
+  create/confirm/release) answers with an `X-Consistency-Token` header. It is
+  opaque — hold on to the newest one and send it back on subsequent reads, and
+  those reads are guaranteed to include your write. Reads without a token may be
+  served from a replica and can briefly trail reality (normally by milliseconds);
+  that is fine for browsing and exactly wrong right after you paid. A malformed
+  token is treated conservatively (the read is served fresh), never an error.
 
 ## Endpoints
 

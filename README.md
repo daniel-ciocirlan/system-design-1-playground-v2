@@ -19,7 +19,7 @@ own container.
 ## Run it
 
 ```bash
-docker compose up --build -d     # postgres + payment-sim + partner-sink + nginx + app-blue/app-green
+docker compose up --build -d     # postgres + streaming replica + payment-sim + partner-sink + nginx + app-blue/app-green
 ./gradlew seed                   # deterministic catalog: 50 events, ~62k seats + standing, 200 customers, partial sales
 open http://localhost:8080          # demo storefront (log in: ada@example.com / demo)
 curl localhost:8080/v1/events | jq  # or browse the API directly
@@ -98,25 +98,45 @@ Covers the booking path end-to-end over HTTP (seats become SOLD, booking rows ex
 
 ```mermaid
 flowchart TD
-    C["clients: storefront · partner integrations · k6"] -->|HTTP :8080| N["nginx — the front door<br/>ip_hash (sticky) + argued retry policy"]
+    C["clients: storefront · partner integrations · k6"] -->|HTTP :8080| N["nginx — the front door<br/>round-robin + argued retry policy"]
     N --> H1["app-blue"]
     N --> H2["app-green"]
     H1 --> S["service/*Service<br/>business rules — OWNS transaction boundaries"]
     H2 --> S
+    S --> RR["ReadRouter (S9)<br/>reads.route = primary | replica | ryw"]
     S --> R["repository/*<br/>hand-written SQL against a Handle it is GIVEN"]
-    R --> P[("PostgreSQL 16<br/>Flyway migrations, HikariCP pool per replica")]
+    R --> P[("PostgreSQL 16 primary<br/>writes, sessions, RYW-gated reads")]
+    RR -->|"routed reads"| RP[("postgres-replica<br/>streaming replication, hot standby")]
+    RR --> P
+    P -.->|WAL| RP
     S -->|"charge (synchronous, no txn held)"| G["payment-sim<br/>fake gateway, pinned 100ms"]
     M["Prometheus + Grafana<br/>(profile obs)"] -.->|"pull /metrics every 5s, per replica"| H1
     M -.-> H2
 ```
 
-**Two replicas, one front door (since S7):** `app-blue` and `app-green` are named
-services (stable DNS for nginx and Prometheus); neither publishes a port — all
-traffic enters through nginx on :8080. Sticky sessions (`ip_hash`) are
-load-bearing: sessions live in each replica's memory. nginx's retry policy is
-argued line-by-line in [`nginx/nginx.conf`](nginx/nginx.conf) — it retries only
-the provably-safe cases (connection never made; the drain guard's pre-work 503)
-and deliberately not timeouts or 502s, which can arrive mid-charge.
+**Two app replicas, one front door (since S7; stateless since S8):** `app-blue`
+and `app-green` are named services (stable DNS for nginx and Prometheus);
+neither publishes a port — all traffic enters through nginx on :8080,
+round-robin. Sessions live in the database (V11, hashed at rest), so any
+replica serves any customer and a deploy logs nobody out. nginx's retry policy
+is argued line-by-line in [`nginx/nginx.conf`](nginx/nginx.conf) — it retries
+only the provably-safe cases (connection never made; the drain guard's pre-work
+503) and deliberately not timeouts or 502s, which can arrive mid-charge.
+
+**Read pressure (since S9):** a second postgres follows the primary over
+streaming replication (`postgres-replica`, psql window on host port 5433), and
+plain reads — event list/detail, availability, my-bookings — go through the
+hand-rolled [`ReadRouter`](src/main/java/com/rockthecode/ticketing/db/ReadRouter.java)
+(`reads.route = primary | replica | ryw`). Replication is asynchronous, so the
+replica serves the recent past; **read-your-writes** closes the one gap a buyer
+would notice: every availability-changing write answers with an
+`X-Consistency-Token` (the primary's post-commit WAL position), and a read
+carrying the token runs on the replica only if it has replayed past it —
+otherwise the primary answers (see `docs/api.md`). Writes, transactional work,
+and session lookups never route. The replica is capacity, not a dependency: if
+it is down, routed reads fall back to the primary and a counter records the
+save. `./labs/s9/lag.sh 5s` makes the staleness physics visible on demand;
+`./labs/s9/stale_read.sh` measures them.
 
 **Deploys:** `./deploy.sh` is a health-gated rolling replace — build, then per
 replica: recreate → wait for its own `/ready` → `nginx -s reload` (re-resolve the
@@ -182,6 +202,9 @@ path. Validation is fail-fast and reports **all** problems at once.
 | `db.pool-size` | no | `10` | Hikari max = min (fixed-size pool) |
 | `db.connection-timeout-ms` | no | `5000` | also the boot fail-fast timeout |
 | `db.validation-timeout-ms` | no | `1000` | must be ≤ connection timeout |
+| `db.replica-url` | no | — | the streaming replica; absent = every read runs on the primary |
+| `db.replica-pool-size` | no | `10` | read-only pool; boot succeeds even if the replica is down |
+| `reads.route` | no | `primary` | `primary` \| `replica` \| `ryw` — where routed reads run; `ryw` honors `X-Consistency-Token` (read-your-writes) |
 | `http.port` | no | `8080` | |
 | `log.level` | no | `INFO` | applied to the root logger at boot |
 | `payment.base-url` | no | `http://localhost:9090` | the payment gateway (payment-sim) |
