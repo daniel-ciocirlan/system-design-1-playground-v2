@@ -15,9 +15,11 @@ whole crowd in minute one. **The armor held:** 2,535 tickets sold exactly once i
 every run, through session detonations, a double-charge relapse, a reconciler
 race, a pool-budget lockout, and a payment-provider brownout. What remains is
 physics — and it has begun: S9 delivered the first law (a copy of the data is
-always a copy of the **past**) and S10 compounded it (two copies, each handled
-correctly, can lie longer together than either alone). Tenancy and geography
-are next, and every station answers to the S0 baseline at the end.
+always a copy of the **past**), S10 compounded it (two copies, each handled
+correctly, can lie longer together than either alone), and S11 priced the
+social physics: shared infrastructure means one tenant's stampede is everyone's
+p99, until you name the tenants and budget the substrate. One station remains
+— geography — and then every number answers to the S0 baseline.
 
 ```mermaid
 flowchart LR
@@ -28,8 +30,8 @@ flowchart LR
     classDef done fill:#16a34a,stroke:#14532d,color:#f0fdf4
     classDef todo fill:#e2e8f0,stroke:#94a3b8,color:#334155
     classDef slain fill:#166534,stroke:#facc15,color:#fef9c3
-    class S0,S1,S2,S3,S4,S5,S6,S7,S9,S10 done
-    class S11,S12 todo
+    class S0,S1,S2,S3,S4,S5,S6,S7,S9,S10,S11 done
+    class S12 todo
     class S8 slain
 ```
 
@@ -48,6 +50,7 @@ flowchart LR
 | **S8** | **THE SPIKE** — one drop (2,535 tickets), the whole crowd in minute one; plus round-robin vs every piece of in-process state | in-memory sessions × round-robin: **1 login, 20 requests → 10×200/10×401 exactly** (relogin churn 2.8/s while http_req_failed read 0.00%); memory idempotency × replicas: the S4 retry storm drew blood again — **one intent, two CONFIRMED bookings, two charges**; the gauntlet then caught **our own scale-out bug** (two reconcilers, one booking, two payments) | sessions in the DB (V11) → **forced_relogins: 0** through a rolling restart, any replica serves anyone (ip_hash retired); memory store **deleted**; reconciler row-locked + V12 money constraint → **15/15**. The boss, measured: 1@500 = 4.64% failed → 2@500 = **0.00%**; 4@800 < 2@800 (the plateau inverts — regimes, not vibes); a 2s PSP brownout mid-drop → 2,535 × 502 → **all reconciled, zero lost money**; and **2,535 tickets sold exactly once in every run**. The armor held |
 | **S9** | book a seat, then immediately ask availability whether it is still free — with reads on a streaming replica and 5s of replication lag | **20/20** immediate reads said the just-paid-for seat was **AVAILABLE**, staleness window pinned at the lag (5.0s). The trap, measured: with lag off, **0/10** — an idle same-host replica usually wins the race, which is exactly why this ships and then burns | read-your-writes via a WAL-position token: **0/1,000** stale reads under the same 5s lag (a client that drops its token: 5/5 stale, **by design** — no claim, no guarantee). The win: **7,805/7,805 routed reads (100%)** left the primary during the 2m baseline, availability p95 16.9→**15.05ms**, booking p95 119.65 (token mint ≈ free); kill the replica and reads **fall back, zero failures**. Gauntlet **16/16** |
 | **S10** | cache the hot reads — then sell tickets behind the cache, expire a hot key under a crowd, and compose the cache with the lagging replica | the win first: **18,123 → 38 db reads** (477×), hit ratio **99.80%**, availability p99 **28.8 → 5.2ms** at 300 rps. Then the burns: a booked seat offered to the public for **30.5s** (the full TTL), 7/7 phantom seats → 32 buyers = **32×409, 0 sales**; one key expiry under 64 readers = **64 database loads**; and the compounding coda — CORRECT invalidation + CORRECT routing = the refill cached the lagging replica's past, sale invisible for **32.6s**, worse than either layer alone | invalidation rides every availability-changing write, post-commit (booking, holds, sweeper, reconciler): sale visible to a tokenless read in **28.8ms**, phantom inventory **0/7**; single-flight + TTL jitter: the herd collapses **64 → 2** loads (one per app replica); and floor-gated fills — each invalidation stores its write's WAL position, refills must read at-or-past it: coda **32.6s → 0.4s**. Booking p95 pays **+1.7ms** for all of it (119.65 → 121.31). The gauntlet re-tripped on S9's weapon (the cache made tokenless reads fresh — the proof moved below the cache) and closed **17/17** |
+| **S11** | one tenant's sold-out on-sale (MEGACORP, 800 rps of arrivals) vs every other organizer's steady storefront | while inventory lasted, the 100ms charge PACED the crowd: bystander p99 18.6 → 100.8ms. The moment it sold out, the retries had nothing pacing them — **643 failing grabs/s**, and tenant B (who changed nothing) hit availability p99 **964.7ms (52×)**, booking p99 766.8ms. Surprises, measured: an 8,120-tps pgbench storm inside the tenant's own SCHEMA moved B **not at all** (the wall is the shared app tier, not the engine), and the textbook concurrency bulkhead shed just **4 requests** from the storm (fast failures bound residency, not rate) | attribution always-on (every request counted + logged per tenant); a per-tenant **rate budget** (token bucket, 250 rps, shed never queued): the same hammer shed **41,044 requests at 571/s** and B was restored to **42.5ms / 165.7ms**. And extraction as an operation: MEGACORP migrated to its own database live — closure audit caught 3 illegal cross-tenant refs, checksums matched (6,940 seats / 1,736 payments), first tenant-side booking id **10,011,537** (the +10M sequence offset at work), spike landed **91,800 commits on their plane vs 17,743 shared**, and the rollback trap rehearsed: one post-cutover booking vanished on rollback and returned on re-route. Gauntlet **18/18** |
 
 ## Say it in a design review
 
@@ -103,3 +106,15 @@ What each station leaves you able to argue — with the evidence to back it:
   you sprinkle on; it's a consistency contract you operate — and each clause of
   ours has a number: 477× fewer reads, 64→2 herd, 32.6s→0.4s staleness, +1.7ms
   on the write."
+- **S11:** "Multi-tenancy is a physics problem before it's a database-layout
+  problem: on shared infrastructure, one tenant's stampede is everyone's p99,
+  and it travels through whatever is shared — which, measured on this system,
+  was the app tier, not the engine. So: attribute first (you can't manage what
+  you can't name), then budget the substrate per tenant — and match the
+  instrument to the storm: concurrency caps bound residency, rate limits bound
+  storms; we measured a bulkhead shedding 4 of 592/s before switching. Move a
+  tenant to their own database when their *existence* is the problem —
+  compliance, blast radius, baseline load — not their traffic, and price the
+  move honestly: soft references, duplicated geometry, scatter-gather reads,
+  N× background clocks, and a rollback that's only safe until the first
+  write."

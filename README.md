@@ -158,6 +158,24 @@ Token-carrying reads bypass the cache entirely; a dead Redis degrades into
 misses, never failures. `labs/s10/` stages the burn, the stampede, and the
 replica×cache compounding coda.
 
+**Tenancy (since S11):** organizers are tenants, and the platform knows it.
+Every event-scoped request is **attributed** to the organizer whose data it
+touches (per-tenant request counters + a `tenant=org-N` tag on every log line
+of the request), and **admission-controlled**: a per-tenant token bucket
+(`tenant.max-rps`, burst 2×) sheds excess with `429 TENANT_OVER_CAPACITY` —
+one tenant's on-sale stampede costs that tenant, not everyone's p99 (measured:
+a 52× bystander degradation returned to ~baseline). A tenant can also be
+**extracted** to its own database (`postgres-tenant-a`, host port 5434): the
+routing table `tenant.route.<organizerId>=<jdbc-url>` is read from config and
+wired visibly in
+[`TenantDatasources`](src/main/java/com/rockthecode/ticketing/tenancy/TenantDatasources.java)
+— data plane per extracted tenant; control plane (customers, sessions, partner
+auth, the event directory) stays shared. Extraction is an *operation*, not a
+code state: the table is normally empty, and `labs/s11/migrate_tenant.sh` is
+the runbook (quiesce gate, closure audit, checksums, one-line cutover,
+rehearsed rollback). The decision record, with the measured cost table:
+[`docs/adr/0001-tenant-isolation.md`](docs/adr/0001-tenant-isolation.md).
+
 **Deploys:** `./deploy.sh` is a health-gated rolling replace — build, then per
 replica: recreate → wait for its own `/ready` → `nginx -s reload` (re-resolve the
 new container IP) → next. Watch one under load:
@@ -227,6 +245,8 @@ path. Validation is fail-fast and reports **all** problems at once.
 | `reads.route` | no | `primary` | `primary` \| `replica` \| `ryw` — where routed reads run; `ryw` honors `X-Consistency-Token` (read-your-writes) |
 | `cache.url` | no | — | Redis for cache-aside on availability + event detail; absent = no cache |
 | `cache.ttl-seconds` | no | `30` | the honesty knob: the oldest answer the cache may serve (±10% jitter); invalidation usually beats it |
+| `tenant.route.<organizerId>` | no | — | an extracted tenant's own database (jdbc url); normally absent — extraction is an operation (`labs/s11/`) |
+| `tenant.max-rps` | no | `250` | per-tenant event-scoped request-rate budget (burst 2×, per app process); excess shed with 429 |
 | `http.port` | no | `8080` | |
 | `log.level` | no | `INFO` | applied to the root logger at boot |
 | `payment.base-url` | no | `http://localhost:9090` | the payment gateway (payment-sim) |
