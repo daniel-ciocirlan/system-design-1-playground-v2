@@ -24,6 +24,8 @@ public record AppConfig(
         String replicaUrl,
         int replicaPoolSize,
         String readsRoute,
+        String cacheUrl,
+        int cacheTtlSeconds,
         int httpPort,
         String logLevel,
         String paymentBaseUrl,
@@ -96,6 +98,14 @@ public record AppConfig(
             errors.add("reads.route=" + readsRoute + " needs db.replica-url to be set");
         }
 
+        // the cache (S10): optional — absent means every read is a miss-through
+        String cacheUrl = properties.getProperty("cache.url");
+        cacheUrl = (cacheUrl == null || cacheUrl.isBlank()) ? null : cacheUrl.trim();
+        if (cacheUrl != null && !cacheUrl.startsWith("redis://")) {
+            errors.add("cache.url must be a redis:// URL, got '" + cacheUrl + "'");
+        }
+        int cacheTtlSeconds = intProp(properties, "cache.ttl-seconds", 30, 1, 3_600, errors);
+
         int httpPort = intProp(properties, "http.port", 8080, 1, 65_535, errors);
 
         String logLevel = properties.getProperty("log.level", "INFO").trim().toUpperCase();
@@ -132,7 +142,8 @@ public record AppConfig(
         }
         return new AppConfig(dbUrl, dbUser, dbPassword, dbPoolSize,
                 connectionTimeoutMs, validationTimeoutMs,
-                replicaUrl, replicaPoolSize, readsRoute, httpPort, logLevel,
+                replicaUrl, replicaPoolSize, readsRoute,
+                cacheUrl, cacheTtlSeconds, httpPort, logLevel,
                 paymentBaseUrl, paymentTimeoutMs, bookingIsolationLevel,
                 holdsTtlSeconds, sweeperIntervalMs, sweeperBatchSize, sweeperReconcileAfterMs,
                 outboxPollIntervalMs, outboxRetryBaseMs, outboxMaxAttempts);
@@ -178,6 +189,7 @@ public record AppConfig(
                 + ", dbValidationTimeoutMs=" + dbValidationTimeoutMs
                 + ", replicaUrl=" + replicaUrl + ", replicaPoolSize=" + replicaPoolSize
                 + ", readsRoute=" + readsRoute
+                + ", cacheUrl=" + cacheUrl + ", cacheTtlSeconds=" + cacheTtlSeconds
                 + ", httpPort=" + httpPort + ", logLevel=" + logLevel
                 + ", paymentBaseUrl=" + paymentBaseUrl + ", paymentTimeoutMs=" + paymentTimeoutMs
                 + ", bookingIsolationLevel=" + bookingIsolationLevel

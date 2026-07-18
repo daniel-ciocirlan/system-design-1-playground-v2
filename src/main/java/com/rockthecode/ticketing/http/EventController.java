@@ -46,11 +46,15 @@ public final class EventController {
         ctx.json(new EventPage(slice.items(), nextCursor));
     }
 
+    // detail + availability serve pre-serialized JSON: these are the cached hot
+    // reads (S10), and what the cache stores is the response representation
     public void detail(Context ctx) {
-        ctx.json(events.getEvent(Params.pathLong(ctx, "id"), ctx.header(ReadRouter.TOKEN_HEADER)));
+        ctx.contentType("application/json")
+                .result(events.getEventJson(Params.pathLong(ctx, "id"), ctx.header(ReadRouter.TOKEN_HEADER)));
     }
 
     public void availability(Context ctx) {
-        ctx.json(events.getAvailability(Params.pathLong(ctx, "id"), ctx.header(ReadRouter.TOKEN_HEADER)));
+        ctx.contentType("application/json")
+                .result(events.getAvailabilityJson(Params.pathLong(ctx, "id"), ctx.header(ReadRouter.TOKEN_HEADER)));
     }
 }

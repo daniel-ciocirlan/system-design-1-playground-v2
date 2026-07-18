@@ -50,7 +50,7 @@ class LastSeatRaceIT {
         // would serialize the crowd through the pool and mask the very race under test
         PostgreSQLContainer<?> pg = TestDatabase.get();
         AppConfig config = new AppConfig(pg.getJdbcUrl(), pg.getUsername(), pg.getPassword(),
-                16, 5_000, 1_000, null, 10, "primary",
+                16, 5_000, 1_000, null, 10, "primary", null, 30,
                 0, "INFO", TestPaymentSim.baseUrl(), 1_000, "READ_COMMITTED",
                 300, 60_000, 100, 1_000, 60_000, 50, 3);
         root = CompositionRoot.create(config);

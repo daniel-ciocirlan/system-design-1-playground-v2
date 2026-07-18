@@ -7,6 +7,7 @@ import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.rockthecode.ticketing.auth.BearerAuth;
 import com.rockthecode.ticketing.background.OutboxWorker;
 import com.rockthecode.ticketing.background.Sweeper;
+import com.rockthecode.ticketing.cache.CacheClient;
 import com.rockthecode.ticketing.auth.SessionStore;
 import com.rockthecode.ticketing.config.AppConfig;
 import com.rockthecode.ticketing.db.ReadRouter;
@@ -63,6 +64,7 @@ public final class CompositionRoot implements AutoCloseable {
     private final HikariDataSource replicaDataSource; // null when no replica configured
     private final Jdbi jdbi;
     private final ReadRouter readRouter;
+    private final CacheClient cacheClient;
     private final Metrics metrics;
     private final ObjectMapper objectMapper;
     private final RequestTracker requestTracker;
@@ -92,6 +94,8 @@ public final class CompositionRoot implements AutoCloseable {
         }
         ReadRouter readRouter = new ReadRouter(jdbi, replicaJdbi,
                 ReadRouter.Route.valueOf(config.readsRoute().toUpperCase()), metrics);
+        // the cache (S10): null url = disabled = every read misses through
+        CacheClient cacheClient = new CacheClient(config.cacheUrl(), config.cacheTtlSeconds(), metrics);
         ObjectMapper objectMapper = createObjectMapper();
         RequestTracker requestTracker = new RequestTracker();
         PaymentGateway paymentGateway =
@@ -118,8 +122,8 @@ public final class CompositionRoot implements AutoCloseable {
         IdempotencyStore idempotencyStore = new DbIdempotencyStore();
 
         // --- services (own the transaction boundaries) ---
-        EventService eventService =
-                new EventService(readRouter, eventRepository, seatRepository, sectionRepository, organizerRepository);
+        EventService eventService = new EventService(readRouter, cacheClient, objectMapper,
+                eventRepository, seatRepository, sectionRepository, organizerRepository);
         var claimIsolation =
                 org.jdbi.v3.core.transaction.TransactionIsolationLevel.valueOf(config.bookingIsolationLevel());
         BookingService bookingService = new BookingService(jdbi, readRouter, eventRepository, seatRepository,
@@ -152,7 +156,7 @@ public final class CompositionRoot implements AutoCloseable {
         OrganizerController organizerController = new OrganizerController(eventService);
         HealthController healthController = new HealthController(dataSource, requestTracker);
 
-        return new CompositionRoot(dataSource, replicaDataSource, jdbi, readRouter, metrics,
+        return new CompositionRoot(dataSource, replicaDataSource, jdbi, readRouter, cacheClient, metrics,
                 objectMapper, requestTracker, sessionStore,
                 authController, eventController, bookingController, holdController,
                 organizerController, healthController, sweeper, outboxWorker);
@@ -257,7 +261,8 @@ public final class CompositionRoot implements AutoCloseable {
     }
 
     private CompositionRoot(HikariDataSource dataSource, HikariDataSource replicaDataSource,
-                            Jdbi jdbi, ReadRouter readRouter, Metrics metrics, ObjectMapper objectMapper,
+                            Jdbi jdbi, ReadRouter readRouter, CacheClient cacheClient,
+                            Metrics metrics, ObjectMapper objectMapper,
                             RequestTracker requestTracker, SessionStore sessionStore,
                             AuthController authController, EventController eventController,
                             BookingController bookingController, HoldController holdController,
@@ -267,6 +272,7 @@ public final class CompositionRoot implements AutoCloseable {
         this.replicaDataSource = replicaDataSource;
         this.jdbi = jdbi;
         this.readRouter = readRouter;
+        this.cacheClient = cacheClient;
         this.metrics = metrics;
         this.objectMapper = objectMapper;
         this.requestTracker = requestTracker;
@@ -295,6 +301,10 @@ public final class CompositionRoot implements AutoCloseable {
 
     public ReadRouter readRouter() {
         return readRouter;
+    }
+
+    public CacheClient cacheClient() {
+        return cacheClient;
     }
 
     public Metrics metrics() {
@@ -347,6 +357,7 @@ public final class CompositionRoot implements AutoCloseable {
     public void close() {
         sweeper.stop();
         outboxWorker.stop();
+        cacheClient.close();
         if (replicaDataSource != null) {
             replicaDataSource.close();
         }

@@ -182,7 +182,11 @@ class ReadReplicaIT {
     }
 
     private static EventService service(ReadRouter router) {
-        return new EventService(router, new EventRepository(), new SeatRepository(),
+        // cache disabled: this class tests the ROUTER's freshness semantics alone
+        return new EventService(router,
+                new com.rockthecode.ticketing.cache.CacheClient(null, 30, new Metrics()),
+                new com.fasterxml.jackson.databind.ObjectMapper(),
+                new EventRepository(), new SeatRepository(),
                 new SectionRepository(), new OrganizerRepository());
     }
 

@@ -1,5 +1,8 @@
 package com.rockthecode.ticketing.service;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rockthecode.ticketing.cache.CacheClient;
 import com.rockthecode.ticketing.domain.Event;
 import com.rockthecode.ticketing.domain.EventAvailability;
 import com.rockthecode.ticketing.domain.EventDetail;
@@ -29,22 +32,70 @@ import java.util.Map;
  * Since S9 these reads go through the {@link ReadRouter}: depending on
  * reads.route they run on the primary or on the streaming replica — the same
  * SQL either way, the router only decides which pool the handle comes from.
+ *
+ * Since S10 the two HOT reads (availability, event detail) are cache-aside via
+ * {@link CacheClient}: what gets cached is the serialized RESPONSE (a cache
+ * stores representations, not objects), keyed avail:{id} / event:{id}. A read
+ * carrying a consistency token bypasses the cache entirely — a cache entry
+ * carries no proof of freshness, so it cannot honor one.
  */
 public final class EventService {
 
     private final ReadRouter reads;
+    private final CacheClient cache;
+    private final ObjectMapper objectMapper;
     private final EventRepository events;
     private final SeatRepository seats;
     private final SectionRepository sections;
     private final OrganizerRepository organizers;
 
-    public EventService(ReadRouter reads, EventRepository events, SeatRepository seats,
+    public EventService(ReadRouter reads, CacheClient cache, ObjectMapper objectMapper,
+                        EventRepository events, SeatRepository seats,
                         SectionRepository sections, OrganizerRepository organizers) {
         this.reads = reads;
+        this.cache = cache;
+        this.objectMapper = objectMapper;
         this.events = events;
         this.seats = seats;
         this.sections = sections;
         this.organizers = organizers;
+    }
+
+    static String availabilityKey(long eventId) {
+        return "avail:" + eventId;
+    }
+
+    static String eventKey(long eventId) {
+        return "event:" + eventId;
+    }
+
+    /** The availability response, cache-aside. This is what the controller serves. */
+    public String getAvailabilityJson(long eventId, String consistencyToken) {
+        if (consistencyToken != null && cache.enabled()) {
+            // RYW outranks the cache: the entry might predate the caller's write
+            cache.recordBypass();
+            return toJson(getAvailability(eventId, consistencyToken));
+        }
+        return cache.readThrough(availabilityKey(eventId),
+                () -> toJson(getAvailability(eventId, null)));
+    }
+
+    /** The event-detail response, cache-aside — same policy as availability. */
+    public String getEventJson(long eventId, String consistencyToken) {
+        if (consistencyToken != null && cache.enabled()) {
+            cache.recordBypass();
+            return toJson(getEvent(eventId, consistencyToken));
+        }
+        return cache.readThrough(eventKey(eventId),
+                () -> toJson(getEvent(eventId, null)));
+    }
+
+    private String toJson(Object value) {
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("could not serialize read model", e);
+        }
     }
 
     /** One page of events plus whether another page exists after it. */

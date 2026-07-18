@@ -25,6 +25,9 @@ dependencies {
     implementation("org.flywaydb:flyway-core:$flywayVersion")
     runtimeOnly("org.flywaydb:flyway-database-postgresql:$flywayVersion")
     runtimeOnly("org.postgresql:postgresql:42.7.5")
+    // S10: the cache client — plain Jedis, no Spring Cache, no annotations; the
+    // cache-aside mechanics live in our own CacheClient where you can read them
+    implementation("redis.clients:jedis:5.2.0")
     implementation("com.fasterxml.jackson.core:jackson-databind:$jacksonVersion")
     implementation("com.fasterxml.jackson.datatype:jackson-datatype-jsr310:$jacksonVersion")
     implementation("org.slf4j:slf4j-api:2.0.17")

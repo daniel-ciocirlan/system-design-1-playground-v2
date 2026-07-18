@@ -28,6 +28,7 @@ public final class TestDatabase {
         return new AppConfig(pg.getJdbcUrl(), pg.getUsername(), pg.getPassword(),
                 4, 5_000, 1_000,
                 null, 10, "primary", // no replica: routed reads all hit the one container
+                null, 30,            // no cache: every read misses through
                 0, "INFO", paymentBaseUrl, 1_000, "READ_COMMITTED",
                 300, 60_000, 100, 1_000, 60_000, 50, 3);
     }
