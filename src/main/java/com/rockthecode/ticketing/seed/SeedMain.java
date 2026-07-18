@@ -150,6 +150,10 @@ public final class SeedMain {
         System.out.printf("  %d customers created (password for all: %s; try %s)%n",
                 customerIds.size(), DEMO_PASSWORD, DEMO_EMAIL);
         jdbi.useHandle(SeedMain::insertPartners);
+        // S11: the active partner acts for a tenant — attribution starts at the token
+        jdbi.useHandle(h -> h.createUpdate(
+                        "update partners set organizer_id = :org where status = 'ACTIVE'")
+                .bind("org", organizerIds.get(0)).execute());
         System.out.printf("  2 partners created (ACTIVE token: %s; DISABLED token: %s)%n",
                 PARTNER_TOKEN, DISABLED_PARTNER_TOKEN);
 

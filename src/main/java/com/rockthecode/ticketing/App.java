@@ -94,6 +94,8 @@ public final class App {
             if (ctx.attribute("request.tracked") != null) {
                 tracker.end();
             }
+            // tenant attribution (S11) is request-scoped; don't leak it to the next request
+            org.slf4j.MDC.remove("tenant");
         });
 
         // Ops endpoints are unversioned on purpose: their consumer is the

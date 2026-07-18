@@ -28,7 +28,6 @@ const LOGIN_POOL = Number(__ENV.LOGIN_POOL || 40);
 
 const aBooked = new Counter('a_spike_booked');
 const aConflict = new Counter('a_spike_conflict');
-const aShed = new Counter('a_spike_shed');
 const bConflict = new Counter('b_booking_conflict');
 
 const scenarios = {
@@ -127,12 +126,7 @@ export function bBook(data) {
 
 export function aSpike(data) {
   // the on-sale shape: refresh the map, grab whatever looks free
-  const availability = http.get(`${API}/events/${A_EVENT}/availability`, {
-    tags: { name: 'a_availability' },
-    // 429 = the per-tenant budget shedding A's own stampede (S11) — count it, it isn't a failure
-    responseCallback: http.expectedStatuses(200, 429),
-  });
-  if (availability.status === 429) { aShed.add(1); return; }
+  const availability = http.get(`${API}/events/${A_EVENT}/availability`, { tags: { name: 'a_availability' } });
   if (availability.status !== 200) return;
   const seats = [];
   const anySeats = [];
@@ -155,8 +149,7 @@ export function aSpike(data) {
       JSON.stringify({ seatIds: [pick(seats)] }),
       { headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${pick(data.tokens)}` },
         tags: { name: 'a_booking' },
-        responseCallback: http.expectedStatuses(201, 409, 402, 429) });
+        responseCallback: http.expectedStatuses(201, 409, 402) });
   if (res.status === 201) aBooked.add(1);
   else if (res.status === 409) aConflict.add(1);
-  else if (res.status === 429) aShed.add(1);
 }

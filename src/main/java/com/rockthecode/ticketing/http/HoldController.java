@@ -9,6 +9,7 @@ import com.rockthecode.ticketing.http.dto.BookingRequest;
 import com.rockthecode.ticketing.service.BookingService;
 import com.rockthecode.ticketing.service.HoldService;
 import com.rockthecode.ticketing.service.ValidationException;
+import com.rockthecode.ticketing.tenancy.TenantDirectory;
 import io.javalin.http.Context;
 
 import java.util.List;
@@ -24,20 +25,24 @@ public final class HoldController {
     private final BookingService bookings;
     private final BearerAuth auth;
     private final ReadRouter readRouter;
+    private final TenantDirectory tenants;
     private final ObjectMapper objectMapper;
 
     public HoldController(HoldService holdService, BookingService bookings,
-                          BearerAuth auth, ReadRouter readRouter, ObjectMapper objectMapper) {
+                          BearerAuth auth, ReadRouter readRouter, TenantDirectory tenants,
+                          ObjectMapper objectMapper) {
         this.holdService = holdService;
         this.bookings = bookings;
         this.auth = auth;
         this.readRouter = readRouter;
+        this.tenants = tenants;
         this.objectMapper = objectMapper;
     }
 
     public void create(Context ctx) {
         long customerId = auth.requireCustomer(ctx);
         long eventId = Params.pathLong(ctx, "id");
+        tenants.tagRequest(eventId);
         BookingRequest request = parseBody(ctx);
         BookingController.validate(request);
         List<Long> seatIds = request.seatIds() == null ? List.of() : request.seatIds();

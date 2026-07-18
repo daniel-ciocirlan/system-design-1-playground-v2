@@ -904,6 +904,125 @@
      "refId": "B"
     }
    ]
+  },
+  {
+   "id": 21,
+   "type": "row",
+   "title": "Tenants \u2014 whose traffic is this? (S11)",
+   "gridPos": {
+    "h": 1,
+    "w": 24,
+    "x": 0,
+    "y": 44
+   },
+   "collapsed": false
+  },
+  {
+   "id": 22,
+   "type": "timeseries",
+   "title": "Event-scoped requests by tenant",
+   "description": "Attribution before isolation: every event-scoped request is counted against the organizer whose data it touches. An interference incident reads as one tenant's line exploding while every OTHER tenant's latency pays for it.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 12,
+    "x": 0,
+    "y": 45
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "reqps",
+     "custom": {
+      "fillOpacity": 12,
+      "lineWidth": 2,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum by (tenant) (rate(tenant_http_requests_total[1m]))",
+     "legendFormat": "{{tenant}}",
+     "refId": "A"
+    }
+   ]
+  },
+  {
+   "id": 23,
+   "type": "timeseries",
+   "title": "Shared-plane pressure during a tenant spike",
+   "description": "The interference mechanism, watchable: one tenant's spike vs the SHARED pool's waiting threads and the p95 everyone shares. When these move together, isolation is a business conversation, not a tuning one.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 12,
+    "x": 12,
+    "y": 45
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "fillOpacity": 12,
+      "lineWidth": 2,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "sum(db_pool_waiting_threads)",
+     "legendFormat": "pool waiting (shared)",
+     "refId": "A"
+    },
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_ms_bucket{route=\"/v1/events/{id}/bookings\"}[1m])))",
+     "legendFormat": "booking p95 (all tenants)",
+     "refId": "B"
+    }
+   ]
   }
  ]
 }

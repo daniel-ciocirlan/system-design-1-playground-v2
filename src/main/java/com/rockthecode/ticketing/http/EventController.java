@@ -5,6 +5,7 @@ import com.rockthecode.ticketing.domain.Event;
 import com.rockthecode.ticketing.http.dto.EventPage;
 import com.rockthecode.ticketing.service.EventService;
 import com.rockthecode.ticketing.service.ValidationException;
+import com.rockthecode.ticketing.tenancy.TenantDirectory;
 import io.javalin.http.Context;
 
 /**
@@ -15,9 +16,11 @@ import io.javalin.http.Context;
 public final class EventController {
 
     private final EventService events;
+    private final TenantDirectory tenants;
 
-    public EventController(EventService events) {
+    public EventController(EventService events, TenantDirectory tenants) {
         this.events = events;
+        this.tenants = tenants;
     }
 
     public void list(Context ctx) {
@@ -49,12 +52,16 @@ public final class EventController {
     // detail + availability serve pre-serialized JSON: these are the cached hot
     // reads (S10), and what the cache stores is the response representation
     public void detail(Context ctx) {
+        long eventId = Params.pathLong(ctx, "id");
+        tenants.tagRequest(eventId);
         ctx.contentType("application/json")
-                .result(events.getEventJson(Params.pathLong(ctx, "id"), ctx.header(ReadRouter.TOKEN_HEADER)));
+                .result(events.getEventJson(eventId, ctx.header(ReadRouter.TOKEN_HEADER)));
     }
 
     public void availability(Context ctx) {
+        long eventId = Params.pathLong(ctx, "id");
+        tenants.tagRequest(eventId);
         ctx.contentType("application/json")
-                .result(events.getAvailabilityJson(Params.pathLong(ctx, "id"), ctx.header(ReadRouter.TOKEN_HEADER)));
+                .result(events.getAvailabilityJson(eventId, ctx.header(ReadRouter.TOKEN_HEADER)));
     }
 }

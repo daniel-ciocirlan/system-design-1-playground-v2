@@ -202,6 +202,11 @@ services:
       SPIKE_RPS: ${SPIKE_RPS:-150}
       MAX_VUS: ${MAX_VUS:-400}
       LOGIN_POOL: ${LOGIN_POOL:-40}
+      # S10/S11 knobs (hotread.js / neighbor.js)
+      HOT_RPS: ${HOT_RPS:-300}
+      A_EVENT: ${A_EVENT:-0}
+      B_BROWSE_RPS: ${B_BROWSE_RPS:-20}
+      B_BOOK_RPS: ${B_BOOK_RPS:-5}
     command: run /scripts/${K6_SCRIPT:-baseline.js}
     depends_on:
       nginx:

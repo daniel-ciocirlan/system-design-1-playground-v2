@@ -8,6 +8,7 @@ import com.rockthecode.ticketing.domain.StandingOrder;
 import com.rockthecode.ticketing.http.dto.BookingRequest;
 import com.rockthecode.ticketing.service.BookingService;
 import com.rockthecode.ticketing.service.ValidationException;
+import com.rockthecode.ticketing.tenancy.TenantDirectory;
 import com.rockthecode.ticketing.service.ValidationException.FieldError;
 import io.javalin.http.Context;
 
@@ -23,19 +24,22 @@ public final class BookingController {
     private final BookingService bookings;
     private final BearerAuth auth;
     private final ReadRouter readRouter;
+    private final TenantDirectory tenants;
     private final ObjectMapper objectMapper;
 
     public BookingController(BookingService bookings, BearerAuth auth, ReadRouter readRouter,
-                             ObjectMapper objectMapper) {
+                             TenantDirectory tenants, ObjectMapper objectMapper) {
         this.bookings = bookings;
         this.auth = auth;
         this.readRouter = readRouter;
+        this.tenants = tenants;
         this.objectMapper = objectMapper;
     }
 
     public void create(Context ctx) {
         long customerId = auth.requireCustomer(ctx);
         long eventId = Params.pathLong(ctx, "id");
+        tenants.tagRequest(eventId);
         String idempotencyKey = idempotencyKey(ctx);
         BookingRequest request = parseBody(ctx);
         validate(request);
