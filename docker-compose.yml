@@ -5,7 +5,14 @@ services:
     # replicas x db.pool-size <= max_connections - headroom (labs/s8/pool_math.sh
     # shows what happens when the inequality flips). 100 is postgres's default —
     # stated here explicitly because capacity math should never hide in defaults.
-    command: ["postgres", "-c", "max_connections=100"]
+    # S9 adds the streaming-replication knobs: wal_level/max_wal_senders are the
+    # PG16 defaults (stated for the same reason); wal_keep_size retains enough
+    # WAL that a paused or lagging replica can catch up instead of being orphaned.
+    command: ["postgres",
+      "-c", "max_connections=100",
+      "-c", "wal_level=replica",
+      "-c", "max_wal_senders=10",
+      "-c", "wal_keep_size=256MB"]
     environment:
       POSTGRES_DB: ticketing
       POSTGRES_USER: ticketing
@@ -14,6 +21,53 @@ services:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+      # first-boot-only: creates the replication role + pg_hba entry. An old
+      # data volume never re-runs it — adding S9 to an existing stack needs
+      # `docker compose down -v` and a re-seed.
+      - ./labs/s9/primary-init.sh:/docker-entrypoint-initdb.d/20-replication.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ticketing -d ticketing"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  # --- the read replica (S9) --------------------------------------------------
+  # A second postgres FOLLOWING the primary over streaming replication: first
+  # boot clones the primary with pg_basebackup, then runs in continuous recovery
+  # (hot standby) — read-only queries welcome, writes rejected, WAL replayed as
+  # it arrives. It is an OPTIMIZATION, never a dependency: the app boots and
+  # serves without it (routed reads fall back to the primary).
+  postgres-replica:
+    image: postgres:16
+    # why: we bypass the image's init entrypoint (the data dir comes from the
+    # primary, not initdb), so we run as postgres and manage PGDATA ourselves
+    user: postgres
+    command:
+      - bash
+      - -ec
+      - |
+        if [ ! -s "$$PGDATA/PG_VERSION" ]; then
+          echo "empty data dir: cloning the primary with pg_basebackup..."
+          until pg_basebackup -h postgres -p 5432 -U replicator -D "$$PGDATA" -Fp -Xs -R; do
+            echo "primary not ready for basebackup; retrying..."; sleep 2
+          done
+          # -R wrote standby.signal; pin our own conninfo so the follow target
+          # is explicit here, not implied by whatever env basebackup ran under
+          echo "primary_conninfo = 'host=postgres port=5432 user=replicator password=replicator application_name=replica1'" >> "$$PGDATA/postgresql.auto.conf"
+          chmod 700 "$$PGDATA"
+        fi
+        # why max_connections here too: a standby refuses to start with a lower
+        # value than the primary it replays — the settings travel with the WAL
+        exec postgres -c max_connections=100 -c hot_standby=on
+    environment:
+      PGPASSWORD: replicator   # used by pg_basebackup on first boot only
+    ports:
+      - "5433:5432"   # a psql window into the replica for the staleness demos
+    volumes:
+      - pgreplica:/var/lib/postgresql/data
+    depends_on:
+      postgres:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ticketing -d ticketing"]
       interval: 2s
@@ -138,3 +192,4 @@ services:
 
 volumes:
   pgdata:
+  pgreplica:
