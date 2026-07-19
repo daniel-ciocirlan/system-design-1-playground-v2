@@ -114,6 +114,28 @@ services:
       timeout: 2s
       retries: 30
 
+  # --- the ocean (S12, profile "wan") -----------------------------------------
+  # Toxiproxy: a TCP proxy that can add latency to whatever flows through it.
+  # labs/s12/wan.sh points the app's PRIMARY datasource at this proxy and dials
+  # in a round-trip time — the same app, the same database, with a simulated
+  # ocean between them. Reads are untouched (replica + cache stay local), which
+  # is exactly the multi-region shape: reads follow you around the world,
+  # writes go home. No host ports: the lab drives it via the container's CLI.
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.9.0
+    profiles: ["wan"]
+    volumes:
+      - ./labs/s12/toxiproxy.json:/config/toxiproxy.json:ro
+    command: ["-host", "0.0.0.0", "-config", "/config/toxiproxy.json"]
+    healthcheck:
+      test: ["CMD", "/toxiproxy-cli", "list"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   # fake payment gateway: fixed 100ms latency (a parked wait, flat under any load —
   # deliberate lab control so measured degradation is always OURS), 0% declines.
   payment-sim:
