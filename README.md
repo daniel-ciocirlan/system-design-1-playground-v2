@@ -53,6 +53,14 @@ station, with the before/after numbers. The attacks themselves never retire:
 ./labs/gauntlet/gauntlet.sh   # replay every attack that ever broke this system — must stay green
 ```
 
+And the two closing rituals (S12): the **untouched** S0 load profile against
+the final system, and every station tag proven still alive:
+
+```bash
+./labs/close/compare.sh                 # side-by-side vs the numbers recorded at S0
+./labs/close/check_tags.sh s0 s6 s12    # any chapter of the course still runs (spot-check)
+```
+
 ## Observability
 
 The app exports metrics at `GET /metrics` in Prometheus text format — **hand-rolled**
@@ -175,6 +183,17 @@ code state: the table is normally empty, and `labs/s11/migrate_tenant.sh` is
 the runbook (quiesce gate, closure audit, checksums, one-line cutover,
 rehearsed rollback). The decision record, with the measured cost table:
 [`docs/adr/0001-tenant-isolation.md`](docs/adr/0001-tenant-isolation.md).
+
+**Going global (S12):** there is no second region — there is a measurement.
+`labs/s12/wan.sh` puts an adjustable ocean between the app and its primary
+(toxiproxy in compose, profile `wan`; writes cross it, reads don't — the
+replica and cache are already the "read edge"). Measured: a checkout is ~19
+round trips with the database, so +50ms of distance costs ~1s of checkout,
+and at +300ms the connection pool — not the code — becomes the failure
+(the rung table lives in [`labs/s12/README.md`](labs/s12/README.md)). The
+course closes with a decision, not a deployment: write your own multi-region
+ADR ([`docs/adr/template.md`](docs/adr/template.md)) before reading the
+reference ([`docs/adr/0002-multi-region.md`](docs/adr/0002-multi-region.md)).
 
 **Deploys:** `./deploy.sh` is a health-gated rolling replace — build, then per
 replica: recreate → wait for its own `/ready` → `nginx -s reload` (re-resolve the

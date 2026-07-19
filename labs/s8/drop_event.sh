@@ -24,14 +24,20 @@ with venue as (
     join venue_rows vr on vr.venue_section_id = vs.id
     join venue_seats s on s.venue_row_id = vr.id
     group by v.id order by count(s.id) desc limit 1
-), tier as (
-    select id from pricing_tiers order by id limit 1
 ), ev as (
     insert into events (organizer_id, venue_id, name, starts_at, status)
     select (select id from organizers order by id limit 1),
            venue.id, 'THE DROP', now() + interval '7 days', 'ON_SALE'
     from venue
     returning id, venue_id
+), tier as (
+    -- the drop's OWN tier: a borrowed catalog tier is a cross-event reference
+    -- that the event detail never publishes (its pricingTiers list is
+    -- event-owned) — a strict consumer pricing the seats from the detail
+    -- would find a tier id it has never been told about
+    insert into pricing_tiers (event_id, name, price_minor_units)
+    select ev.id, 'DROP GA', 25600 from ev
+    returning id
 ), secs as (
     insert into sections (event_id, venue_section_id, standing_capacity, pricing_tier_id)
     select ev.id, vs.id,

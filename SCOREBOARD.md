@@ -18,8 +18,13 @@ physics — and it has begun: S9 delivered the first law (a copy of the data is
 always a copy of the **past**), S10 compounded it (two copies, each handled
 correctly, can lie longer together than either alone), and S11 priced the
 social physics: shared infrastructure means one tenant's stampede is everyone's
-p99, until you name the tenants and budget the substrate. One station remains
-— geography — and then every number answers to the S0 baseline.
+p99, until you name the tenants and budget the substrate. S12 ended the road
+with the last law — distance multiplies by chattiness (a checkout is a
+measured **19 round trips**; at +300ms the pool, not the code, failed first)
+— and then kept the promise made in this file's first version: the untouched
+S0 profile ran against the final system, and **every number answered to the
+baseline** — booking p95 ×1.05 for twelve stations of guarantees, zero
+failures, every delta explained out loud. The road is walked.
 
 ```mermaid
 flowchart LR
@@ -30,8 +35,7 @@ flowchart LR
     classDef done fill:#16a34a,stroke:#14532d,color:#f0fdf4
     classDef todo fill:#e2e8f0,stroke:#94a3b8,color:#334155
     classDef slain fill:#166534,stroke:#facc15,color:#fef9c3
-    class S0,S1,S2,S3,S4,S5,S6,S7,S9,S10,S11 done
-    class S12 todo
+    class S0,S1,S2,S3,S4,S5,S6,S7,S9,S10,S11,S12 done
     class S8 slain
 ```
 
@@ -51,6 +55,8 @@ flowchart LR
 | **S9** | book a seat, then immediately ask availability whether it is still free — with reads on a streaming replica and 5s of replication lag | **20/20** immediate reads said the just-paid-for seat was **AVAILABLE**, staleness window pinned at the lag (5.0s). The trap, measured: with lag off, **0/10** — an idle same-host replica usually wins the race, which is exactly why this ships and then burns | read-your-writes via a WAL-position token: **0/1,000** stale reads under the same 5s lag (a client that drops its token: 5/5 stale, **by design** — no claim, no guarantee). The win: **7,805/7,805 routed reads (100%)** left the primary during the 2m baseline, availability p95 16.9→**15.05ms**, booking p95 119.65 (token mint ≈ free); kill the replica and reads **fall back, zero failures**. Gauntlet **16/16** |
 | **S10** | cache the hot reads — then sell tickets behind the cache, expire a hot key under a crowd, and compose the cache with the lagging replica | the win first: **18,123 → 38 db reads** (477×), hit ratio **99.80%**, availability p99 **28.8 → 5.2ms** at 300 rps. Then the burns: a booked seat offered to the public for **30.5s** (the full TTL), 7/7 phantom seats → 32 buyers = **32×409, 0 sales**; one key expiry under 64 readers = **64 database loads**; and the compounding coda — CORRECT invalidation + CORRECT routing = the refill cached the lagging replica's past, sale invisible for **32.6s**, worse than either layer alone | invalidation rides every availability-changing write, post-commit (booking, holds, sweeper, reconciler): sale visible to a tokenless read in **28.8ms**, phantom inventory **0/7**; single-flight + TTL jitter: the herd collapses **64 → 2** loads (one per app replica); and floor-gated fills — each invalidation stores its write's WAL position, refills must read at-or-past it: coda **32.6s → 0.4s**. Booking p95 pays **+1.7ms** for all of it (119.65 → 121.31). The gauntlet re-tripped on S9's weapon (the cache made tokenless reads fresh — the proof moved below the cache) and closed **17/17** |
 | **S11** | one tenant's sold-out on-sale (MEGACORP, 800 rps of arrivals) vs every other organizer's steady storefront | while inventory lasted, the 100ms charge PACED the crowd: bystander p99 18.6 → 100.8ms. The moment it sold out, the retries had nothing pacing them — **643 failing grabs/s**, and tenant B (who changed nothing) hit availability p99 **964.7ms (52×)**, booking p99 766.8ms. Surprises, measured: an 8,120-tps pgbench storm inside the tenant's own SCHEMA moved B **not at all** (the wall is the shared app tier, not the engine), and the textbook concurrency bulkhead shed just **4 requests** from the storm (fast failures bound residency, not rate) | attribution always-on (every request counted + logged per tenant); a per-tenant **rate budget** (token bucket, 250 rps, shed never queued): the same hammer shed **41,044 requests at 571/s** and B was restored to **42.5ms / 165.7ms**. And extraction as an operation: MEGACORP migrated to its own database live — closure audit caught 3 illegal cross-tenant refs, checksums matched (6,940 seats / 1,736 payments), first tenant-side booking id **10,011,537** (the +10M sequence offset at work), spike landed **91,800 commits on their plane vs 17,743 shared**, and the rollback trap rehearsed: one post-cutover booking vanished on rollback and returned on re-route. Gauntlet **18/18** |
+
+| **S12** | put 300ms of ocean between the app and its primary — and change nothing else | a checkout turned out to be a measured **~19 round trips**: +50ms of distance = booking med **1.08s** (from 121.7ms, pure physics); +150ms = **4.84s** — the *min* (2.98s) sits on the 19-RTT floor and the rest is pool queueing (S8's math at distance); +300ms = **16.3s and 1.07% hard 500s** (`active=10, idle=0, waiting=42` — Hikari's acquire timeout starved by distance alone; even a readiness probe tripped). Availability at every rung: **~2ms** — the replica and cache never crossed | **no second region — a decision**: writes keep one home *per tenant* (S11's extraction re-aimed as placement: MEGACORP's plane can live in Tokyo), reads are already global (S9/S10 built the read edge without knowing it), multi-master rejected with both price lists on the table (Spanner's commit-wait; DynamoDB's last-writer-wins — an oversell with a delay), and the real lever named: shrink the 19-RTT conversation (the S8 async door deletes 18). Then the ledger closed: the **untouched S0 profile** vs the final system — booking p95 **116 → 121.47ms (×1.05)** buying every guarantee since S2, availability median **9.6 → 2.57ms**, login p99 *improved*, **0 failures**; every delta explained in s12.md, and all 13 station tags still pass their own test suites. Gauntlet **19/19** — after drawing blood one final time: weapon 3 (S3's strict consumer) caught S8's drop-builder pricing seats from a **borrowed catalog tier** the event detail never publishes — latent since S8, rolled at random on the last day, diagnosed with S11's closure-audit query, remediated S11-style. Three stations' lessons closed a fourth station's bug: the gauntlet, working exactly as promised |
 
 ## Say it in a design review
 
@@ -118,3 +124,11 @@ What each station leaves you able to argue — with the evidence to back it:
   move honestly: soft references, duplicated geometry, scatter-gather reads,
   N× background clocks, and a rollback that's only safe until the first
   write."
+- **S12:** "That endpoint is ~19 round trips with the database, so +50ms of
+  distance is +1 second of checkout — and past the pool budget it stops being
+  a latency problem: we measured 1.07% hard failures from distance alone,
+  with zero extra load. Before we buy a region: reads are already global,
+  only contested data needs a home, and the cheapest ocean is the
+  conversation we don't have — async checkout deletes 18 of the 19 trips.
+  If you still want two writers, pick your price list: commit-wait on every
+  write, or last-writer-wins on somebody's seat."

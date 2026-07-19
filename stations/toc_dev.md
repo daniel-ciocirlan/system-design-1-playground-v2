@@ -13,13 +13,14 @@ exists, because the recording shows the failure first.
 
 | Item | State |
 |---|---|
-| Last completed milestone | **M11 (S11)** — noisy neighbors: attribution -> budgets -> extraction, all measured. V13 partners.organizer_id; tenancy/TenantDirectory (event->org cache off the shared catalog; MDC tenant=org-N + tenant_http_requests_total{tenant}; NO per-tenant histograms — S6 cardinality); tenancy/TenantThrottle = per-tenant TOKEN BUCKET (tenant.max-rps=250, burst 2x, shed 429 TENANT_OVER_CAPACITY + Retry-After, NEVER queued; per-process — 2 replicas = 2 budgets, door named). BUILT TWICE ON PURPOSE: concurrency bulkhead (64) shed 4 of a 592/s fast-fail storm (residency != rate) — kept as the lesson; tenancy/TenantDatasources = tenant.route.<orgId> config table (NORMALLY EMPTY — extraction is an operation), per-tenant fail-fast pools + same flyway train, forEvent() routing on every event-scoped op, ownerOfRow() probe for id-only entries, scatter-gather my-bookings, second clock (sweeper/reconciler/outbox/gauges) loops ALL planes; postgres-tenant-a in compose (:5434). BREAK (neighbor.js two-phase!): B alone 18.6/118.4 p99; A SELLING = B 100.8/194.7 (charge paces crowd + S10 cache eats A reads); A SOLD OUT = 643 failing grabs/s -> B 964.7 (52x)/766.8 — failing requests are the harshest load, 0 http failures throughout. SURPRISES (both kept): pgbench 8,120tps in tenant SCHEMA moved B not at all (engine never the wall — interference lives in the app tier); bulkhead failed (above). FIX: token bucket rematch = 41,044 shed @571/s, B restored 42.5/165.7. EXTRACTION captured live (migrate_tenant.sh): quiesce gate; closure AUDIT caught 3 cross-tenant tier refs (arena script borrowed catalog tier #1 — remap safe because money denormalized at claim, S0 payoff); pg_dump schema + flyway LEDGER copy; customer FKs dropped (soft refs); venue geometry DUPLICATED (S1 sharing = S11 cost); sequences +10M (first tenant booking id 10,011,537); checksums MATCH; cutover = 1 config line + restart; spike placement 91,800 tenant vs 17,743 shared commits; partner-sim 6,289 checks unchanged; ROLLBACK TRAP rehearsed (post-cutover booking vanished on --rollback, returned on re-route). ADR docs/adr/0001-tenant-isolation.md (load-vs-existence + measured cost table — worked example one station before S12's ADR exercise). schema_per_tenant.sh = mgmt-not-perf boundary (lock contained, pg_dump -n, checksums; perf: nothing). GOTCHAS: GENERATED ALWAYS blocks explicit-id INSERT but COPY bypasses; k6 per-tag summaries need thresholds; env knobs must be in compose k6 service (HOT_RPS was missing — S8 lesson recollected); sequential probes dodge CPU contention (measure with the victim's concurrent profile). **77 tests green (TenantRoutingIT = two real DBs), gauntlet 18/18** (S11 weapon: 1,400-req stampede sheds, bystander answers in ms, ledger names the hog). Final state: routing table EMPTY, throttle+attribution always-on. Recording plan `stations/s11.md` (5 commits: A=attribution+break, B=schema branch, C=extraction, D=admission control, E=ADR+docs) |
+| Last completed milestone | **M12 (S12)** — going global (the close): NO second region built — one physics lab, one decision discipline, two closing rituals. Toxiproxy in compose (profile `wan`, no host ports, CLI-driven via exec); `labs/s12/wan.sh` = the distance knob (entering/leaving the ocean is an OPERATION: db.url swap toxiproxy<->postgres via inode-preserving python + app restart; the rung 0/50/150/300ms is a latency toxic, instant). Reads untouched by construction (replica+cache local = the multi-region read-replica shape). THE RUNG TABLE (60s S0-profile each): +50ms → booking med 121.7ms→**1.08s** = pure physics, a measured **~19 round trips per checkout** ((1080−122)/50 — the hero number); +150ms → med 4.84s but min 2.98s = the 19-RTT floor, the gap is POOL QUEUEING (S8's math at distance; 24 dropped iterations); +300ms → med 16.3s + **1.07% hard 500s** (Hikari acquire timeout, `active=10 waiting=42`, readiness probe tripped once) — distance alone crossed from latency to availability problem. Login ~2.5 RTTs; availability ~2ms at every rung. ADR machinery: `docs/adr/template.md` (house rules distilled + the write-yours-FIRST student exercise) + reference `docs/adr/0002-multi-region.md` (one write home PER TENANT — S11 extraction re-aimed as placement/residency tool; reads already global; never multi-master on contested data w/ both price lists cited (Spanner commit-wait, DynamoDB LWW); shrink the 19-RTT conversation first — S8 async door; discriminating question: "is this data contested across regions?"). CLOSING RITUALS: `labs/close/compare.sh` runs the UNTOUCHED baseline.js and prints side-by-side vs the S0 table **parsed from s0.md at runtime** (recorded: booking p95 116→121.47 ×1.05, availability MED 9.6→2.57ms but p95 ×1.15, login p99 IMPROVED 58.7→56.0, list ×1.78/detail ×2.02 p95 — small numbers make dramatic ratios, 0 failures, 570 bookings vs 601 = arena wear); `labs/close/check_tags.sh` = archaeology (every tag → throwaway worktree → full test suite). GOTCHAS: k6 `dropped_iterations` is the load generator's own admission control (without it rung 300 looks BETTER than it is); `min` = physics, `med−min` = queue; s0.md's table format is now load-bearing (ritual parses it; pipe-split not whitespace-split — the `login (PBKDF2)` cell); weapon 19 must `wan.sh off` before its verdict or a failure poisons every later weapon. **77 tests green, gauntlet 19/19** (S12 weapon: checkout + idempotent replay at 300ms RTT byte-identical, 1 owner, public map answers in ms; TOKEN surviving both restarts quietly re-proves S8 DB sessions). Recording plan `stations/s12.md` (4 commits: A=ocean measured, B=decision discipline, C=closing ritual, D=last ledger) |
+| (prior) M11 | see `stations/s11.md` + M11 section below — noisy neighbors: attribution → budgets → extraction; B's p99 18.6→964.7 (52×)→42.5ms; 41,044 shed @571/s; ADR 0001 |
 | (prior) M10 | see `stations/s10.md` + M10 section below — cache-aside numbers: 477x/99.80%/28.8->5.2ms; burn 30.5s->28.8ms; herd 64->2; coda 32.6s->0.4s (floor-gated fills) |
-| Next milestone | **M12 (S12)** — going global (toxiproxy latency lab 0/50/150/300ms, ADR template + student exercise, labs/close/compare.sh — the closing ritual vs the S0 numbers in s0.md) — not started |
-| Git | tags s0–s11, verified linear (s3=fb8bb8e, s4=a73c688 by archaeology; s7 reconstructed; s9 re-pointed once). M11 = 5 commits, tag `s11` on the last. TEMP artifacts only in s7.md/s8.md appendices (S9–S11 break states are real commits; S11 extraction is a lab operation, not a tree state) |
-| Compose stack | postgres (primary, explicit WAL knobs) + **postgres-replica (streaming, host :5433, first-boot basebackup — old volumes need down -v)** + **redis (:6379, maxmemory+lru stated)** + **postgres-tenant-a (:5434, empty landing zone for extraction)** + payment-sim + partner-sink + **nginx (:8080, the only front door) + app-blue + app-green (no published ports)**; profile `obs` adds prometheus (:9092, scrapes BOTH replicas directly) + grafana (:3001); V10 catalog (full_name GONE — first_name/last_name NOT NULL); both replicas run sweeper+outbox worker (SKIP LOCKED makes that safe); k6 service takes K6_SCRIPT env (baseline.js default / deploy.js). DB may carry 1M synthetic customers from labs/s7/inflate.sh (reset = down -v + seed + inflate; NOTE: any down -v re-clones the replica automatically). config: reads.route=ryw + db.replica-url + cache.url + cache.ttl-seconds=30 in both properties files; tenant.route.* normally ABSENT (labs append it); tenant.max-rps default 250. Host quirks: 3000 squatted → grafana 3001 |
-| Baseline numbers | S11 2m run (attribution + per-tenant token bucket live): booking p95 **120.49ms** (S10: 121.31 — tenancy ≈ free at baseline rates), availability p95 15.7/med 2.45, login 55.2, 0/8,420. Interference + extraction numbers in s11.md. Earlier numbers preserved per station |
-| Engagement layer | `SCOREBOARD.md` (road map w/ S8 boss slain + rows S0–S11 + design-review lines) and `labs/gauntlet/gauntlet.sh` (**18 weapons, verified 18/18**; S9 time-travel + S10 poisoned-refill toggle lag via labs/s9/lag.sh; S11 noisy-neighbor fires a 1,400-req stampede (~15s); S5 ~35s waits, S7 rolling restart ~40s, S8 stampede needs labs/s8; do NOT run it mid-deploy — a fresh replica lacks metric series — nor during a zero-failure k6 window). Every future milestone: add weapon + scoreboard row + "Engagement beats" block in sN.md — see the standing checklist after the DoD below. Mermaid diagrams in README, docs/api.md, labs/s3, labs/s4, and s0–s4 recording plans |
+| Next milestone | **NONE — the course is complete.** S0–S12 all built, tagged, and green (`git tag \| grep -c '^s'` → 13). Remaining work is recording, not building. If a re-record needs a fresh arena: `docker compose down -v && up -d --build && ./gradlew seed` (replica re-clones itself; MEGACORP/tenant residue clears). Do not add stations unprompted |
+| Git | tags s0–s12, verified linear (s3=fb8bb8e, s4=a73c688 by archaeology; s7 reconstructed; s9 re-pointed once). M12 = 4 commits, tag `s12` on the last. TEMP artifacts only in s7.md/s8.md appendices (S9–S11 break states are real commits; S11 extraction and S12's ocean are lab OPERATIONS, not tree states — `tenant.route.*` absent and db.url direct in the final tree) |
+| Compose stack | postgres (primary, explicit WAL knobs) + **postgres-replica (streaming, host :5433, first-boot basebackup — old volumes need down -v)** + **redis (:6379, maxmemory+lru stated)** + **postgres-tenant-a (:5434, empty landing zone for extraction)** + payment-sim + partner-sink + **nginx (:8080, the only front door) + app-blue + app-green (no published ports)**; profile `obs` adds prometheus (:9092, scrapes BOTH replicas directly) + grafana (:3001); profile `wan` adds **toxiproxy (S12, no host ports — labs/s12/wan.sh drives it via exec; idle unless the lab runs)**; V10 catalog (full_name GONE — first_name/last_name NOT NULL); both replicas run sweeper+outbox worker (SKIP LOCKED makes that safe); k6 service takes K6_SCRIPT env (baseline.js default / deploy.js). DB may carry 1M synthetic customers from labs/s7/inflate.sh (reset = down -v + seed + inflate; NOTE: any down -v re-clones the replica automatically). config: reads.route=ryw + db.replica-url + cache.url + cache.ttl-seconds=30 in both properties files; tenant.route.* normally ABSENT (labs append it); tenant.max-rps default 250. Host quirks: 3000 squatted → grafana 3001 |
+| Baseline numbers | **THE CLOSING RITUAL (S12, official final numbers)** — 2m untouched baseline.js vs the S0 table: booking p95 116→**121.47ms (×1.05)**, availability med 9.6→**2.57ms**/p95 15.69, login p95 54.6 (p99 improved 58.7→56.0), list p95 4.46 (×1.78), detail p95 8.27 (×2.02), **0 failures**, 570 bookings (S0: 601 — arena wear). Full delta table + per-line explanations in s12.md; WAN rung table in s12.md/labs/s12. Earlier numbers preserved per station |
+| Engagement layer | `SCOREBOARD.md` (road map ALL GREEN, S8 boss slain, rows S0–S12 + design-review lines — the road-paragraph now closes "The road is walked") and `labs/gauntlet/gauntlet.sh` (**19 weapons, verified 19/19**; S9 time-travel + S10 poisoned-refill toggle lag via labs/s9/lag.sh; S11 noisy-neighbor fires a 1,400-req stampede (~15s); **S12 ocean crossing takes ~90s and restarts BOTH app replicas twice via wan.sh — never run the gauntlet mid-deploy or mid-k6-window**; S5 ~35s waits, S7 rolling restart ~40s, S8 stampede needs labs/s8; a fresh replica lacks metric series). Mermaid diagrams in README, docs/api.md, labs/s3, labs/s4, SCOREBOARD, and the recording plans |
 
 **The project in one paragraph.** Event-ticketing backend for a system-design course:
 Java 21, Javalin 6, JDBI 3 + HikariCP, Flyway, PostgreSQL 16, Gradle (Kotlin DSL),
@@ -58,11 +59,14 @@ ReconciliationIT, OutboxIT, MetricsIT, MetricsTest, VenueTemplateIT, LastSeatRac
 AvailabilityRepositoryIT, SessionIT, ReadReplicaIT (real streaming pair), CacheIT (real Redis),
 TenantRoutingIT (two real DBs), ErrorCatalogContractTest + TestDatabase/TestPaymentSim/
 Fixtures — 77 tests, all green). Load: `k6/` (baseline.js + deploy.js + onsale.js + hotread.js + neighbor.js). Infra: `nginx/nginx.conf`, `deploy.sh`
-(root). Labs: `labs/s1..s11` (s7: inflate/backfill; s8: drop_event/curve/pool_math/compose.scale; s9: primary-init/lag/stale_read; s10: burn/stampede/coda; s11: make_tenant/schema_per_tenant/migrate_tenant), `labs/obs`
+(root). Labs: `labs/s1..s11` (s7: inflate/backfill; s8: drop_event/curve/pool_math/compose.scale; s9: primary-init/lag/stale_read; s10: burn/stampede/coda; s11: make_tenant/schema_per_tenant/migrate_tenant; s12: wan.sh/toxiproxy.json — the distance knob), `labs/close`
+(compare.sh = the S0 ritual, check_tags.sh = the tag archaeology), `labs/obs`
 (prometheus config + grafana provisioning + dashboard json), `labs/partner-sim`,
 `labs/partner-sink` (compose webhook receiver), `labs/gauntlet`.
 Docs: `README.md`, `docs/api.md` (18-code catalog, enforced), `docs/security.md`,
-`SCOREBOARD.md`, `stations/toc.md`, `stations/sN.md` (s0–s8 exist), this file.
+`docs/adr/` (template + 0001 tenant isolation + 0002 multi-region — the reference
+answer to the S12 student exercise), `SCOREBOARD.md`, `stations/toc.md`,
+`stations/sN.md` (s0–s12 all exist), this file.
 Endpoint list and config-property table live in the README — trust them.
 
 **Commands.**
@@ -670,12 +674,39 @@ cost the three models.
 
 ---
 
-## M12 (S12) — Going global (close)
+## M12 (S12) — Going global (close) ✅ DONE (tag `s12`)
 
-**Scope:** no second region gets built. One physics lab, one final ADR, one closing
-ritual.
+Built and verified; decisions vs the original spec, documented in s12.md:
+the "k6 booking profile against each" rung is the S0-identical baseline.js
+at 60s per rung (the profile that must never change is also the fairest
+probe); rungs justified by public inter-region RTT data (~70 Atlantic /
+~150 Virginia–Tokyo / ~300 antipodal); entering/leaving the ocean is an
+OPERATION (db.url swap + restart), the rung itself a live toxic. FOUND, not
+planned: the three-regime structure — physics (+50ms: a measured ~19 RTTs
+per checkout), physics×queueing (+150ms: min on the floor, median 1.9s past
+it — S8 pool math at distance), and failure (+300ms: 1.07% hard 500s from
+Hikari acquire timeout, `active=10 waiting=42`). Acceptance met: rung table
+captured as data; delta report generated by compare.sh (S0 column parsed
+from s0.md at runtime) and pasted into s12.md with every regression
+explained (booking ×1.05 priced item-by-item; availability med ×0.27 vs
+tail ×1.15; small-number ratios called out); ADR template + reference 0002
+exist with the student-writes-first discipline; 13 tags, and check_tags.sh
+ran the FULL sweep (all 13 tags' suites green in throwaway worktrees).
+Course closed: gauntlet 19/19, scoreboard all green, "The road is walked."
+UNPLANNED (keep in the recording — s12.md gotcha 8): the final gauntlet run
+drew blood on S3's strict consumer — `labs/s8/drop_event.sh` had always
+built THE DROP on a BORROWED catalog tier (the make_tenant.sh disease,
+never fixed at its birthplace), so the drop's seats priced from a tier the
+event detail never publishes; latent since S8 because the S3 weapon
+targets randomly. Diagnosed with S11's closure-audit query, remediated
+S11-style (10 drop generations minted owned 'DROP GA' tiers, repointed,
+cache purged), fixed at source. Three stations' lessons closed a fourth's
+bug on the final day — the gauntlet working as designed.
 
-**Work:**
+**Scope (original):** no second region gets built. One physics lab, one final ADR,
+one closing ritual.
+
+**Work (original):**
 - Toxiproxy between app and Postgres (compose profile); script injects 50/150/300ms
   to simulate cross-region DB writes; k6 booking profile against each.
 - `docs/adr/template.md` + the final exercise: student writes the multi-region ADR
