@@ -91,6 +91,11 @@ echo "rewriting $(git rev-list --count HEAD) commits..."
 declare -A NEWOF
 PREV=""
 GAUNTLET_SRC=$TIP
+# the earliest station that owns a weapon — below it, no gauntlet is installed
+MINWEAPON=$(for f in labs/gauntlet/weapons/s*-*.sh; do
+              b=$(basename "$f"); n=${b#s}; echo "${n%%-*}"
+            done | sort -n | head -1)
+: "${MINWEAPON:=0}"
 
 for c in $(git rev-list --reverse HEAD); do
   s=$(station_of "$c")
@@ -118,7 +123,11 @@ for c in $(git rev-list --reverse HEAD); do
       done < <(git ls-tree "s$next:k6")
     fi
 
-    # (2) the modular gauntlet, capped at this commit's station
+    # (2) the modular gauntlet, capped at this commit's station.
+    # Skipped entirely below the first station that HAS a weapon: a gauntlet with
+    # an empty weapons/ directory is not a regression arsenal, it is a puzzle.
+    # (The arsenal is introduced at S2, when S2 gives it something to replay.)
+    if [[ "$s" -ge "$MINWEAPON" ]]; then
     # -f: we manipulate the index against arbitrary historical trees, so entries
     # legitimately differ from both HEAD and the working tree. Without it `git rm`
     # refuses, leaves the entries in place, and read-tree --prefix then collides.
@@ -133,6 +142,7 @@ for c in $(git rev-list --reverse HEAD); do
         git rm -q --cached --ignore-unmatch "$path" >/dev/null
       fi
     done < <(git ls-files -s labs/gauntlet/weapons)
+    fi
   fi
 
   TREE=$(git write-tree) || { echo "write-tree failed at $c"; exit 1; }
