@@ -123,11 +123,14 @@ for c in $(git rev-list --reverse HEAD); do
       done < <(git ls-tree "s$next:k6")
     fi
 
-    # (2) the modular gauntlet, capped at this commit's station.
-    # Skipped entirely below the first station that HAS a weapon: a gauntlet with
-    # an empty weapons/ directory is not a regression arsenal, it is a puzzle.
-    # (The arsenal is introduced at S2, when S2 gives it something to replay.)
-    if [[ "$s" -ge "$MINWEAPON" ]]; then
+    # (2) the modular gauntlet, capped at this commit's station — but ONLY where
+    # the gauntlet already existed. It is introduced at s3, and every weapon
+    # (including the two that replay S2's attacks) speaks /v1, which S3 is what
+    # introduces. Installing it at s2 by weapon-number alone would ship an
+    # arsenal that 404s on the very tag it was capped for. Weapons are coupled to
+    # the API of the station that owns them; "always newest" is a property of the
+    # RUNNER, not of the weapons.
+    if git rev-parse -q --verify "$c:labs/gauntlet" >/dev/null 2>&1; then
     # -f: we manipulate the index against arbitrary historical trees, so entries
     # legitimately differ from both HEAD and the working tree. Without it `git rm`
     # refuses, leaves the entries in place, and read-tree --prefix then collides.
