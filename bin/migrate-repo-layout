@@ -119,8 +119,11 @@ for c in $(git rev-list --reverse HEAD); do
     fi
 
     # (2) the modular gauntlet, capped at this commit's station
-    git rm -r -q --cached --ignore-unmatch labs/gauntlet >/dev/null
-    git read-tree --prefix=labs/gauntlet "$GAUNTLET_SRC:labs/gauntlet" || { echo "read-tree gauntlet failed"; exit 1; }
+    # -f: we manipulate the index against arbitrary historical trees, so entries
+    # legitimately differ from both HEAD and the working tree. Without it `git rm`
+    # refuses, leaves the entries in place, and read-tree --prefix then collides.
+    git rm -r -q -f --cached --ignore-unmatch labs/gauntlet >/dev/null 2>&1
+    git read-tree --prefix=labs/gauntlet "$GAUNTLET_SRC:labs/gauntlet" || { echo "read-tree gauntlet failed at $c"; exit 1; }
     # drop weapons from stations this commit has not reached yet
     while read -r _ _ _ path; do
       [[ -n "$path" ]] || continue
