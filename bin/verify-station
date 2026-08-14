@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# bin/verify-station N — run everything station N claims, against a fresh stack.
+#
+# Written after the S4 dry-run, where three lab defects (a GNU-only `date`, a
+# gauntlet that crashed instead of reporting, an evidence query scoped by luck)
+# were found by the STUDENT, live, mid-lesson. Anything a student can hit by
+# running the station should be hit by this script first.
+#
+#   ./bin/verify-station 4
+#   ./bin/verify-station 4 --keep     # don't tear the stack down at the end
+#
+# What it does, in order: doctor -> fresh stack + seed -> test suite ->
+# every opted-in lab script for station N -> the gauntlet capped at station N.
+# Exits nonzero on the first failure, naming it.
+#
+# OPT-IN CONVENTION: a lab script is run by this verifier only if its first 10
+# lines contain the marker
+#     # verify: safe
+# Labs that are demos-with-narration (or that deliberately leave the system in a
+# broken state) simply omit the marker and are listed as skipped.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+STATION=${1:-}
+[[ "$STATION" =~ ^[0-9]+$ ]] || { echo "usage: bin/verify-station <N> [--keep]"; exit 2; }
+KEEP=0
+[[ "${2:-}" == "--keep" ]] && KEEP=1
+
+STEP=0
+step() { STEP=$((STEP + 1)); echo; echo "=== [$STEP] $* ==="; }
+die()  { echo; echo "VERIFY FAILED at step $STEP: $*"; exit 1; }
+
+echo "verify-station $STATION — $(git describe --tags --exact-match 2>/dev/null || git rev-parse --abbrev-ref HEAD)"
+
+step "environment"
+./bin/doctor --quiet || die "environment is not ready (run ./bin/doctor for details)"
+echo "  environment ok"
+
+step "fresh stack + seed"
+docker compose down -v >/dev/null 2>&1
+docker compose up -d --build >/dev/null || die "docker compose up failed"
+# wait for readiness rather than sleeping a guessed number of seconds
+for _ in $(seq 1 60); do
+  curl -sf http://localhost:8080/ready >/dev/null 2>&1 && break
+  sleep 1
+done
+curl -sf http://localhost:8080/ready >/dev/null 2>&1 || die "app never became ready"
+./gradlew seed >/dev/null || die "seed failed"
+echo "  stack up and seeded"
+
+step "test suite"
+./gradlew test || die "the test suite is red"
+echo "  tests green"
+
+step "station $STATION labs"
+LAB_DIR="labs/s$STATION"
+if [[ -d "$LAB_DIR" ]]; then
+  RAN=0; SKIPPED=()
+  for script in "$LAB_DIR"/*.sh; do
+    [[ -e "$script" ]] || continue
+    if head -10 "$script" | grep -q '^# verify: safe'; then
+      echo "  -> $script"
+      bash "$script" >/dev/null || die "$script exited nonzero"
+      RAN=$((RAN + 1))
+    else
+      SKIPPED+=("$(basename "$script")")
+    fi
+  done
+  echo "  $RAN lab script(s) passed"
+  [[ ${#SKIPPED[@]} -eq 0 ]] || echo "  skipped (no '# verify: safe' marker): ${SKIPPED[*]}"
+else
+  echo "  no $LAB_DIR — nothing to run"
+fi
+
+step "gauntlet (stations 0..$STATION)"
+STATION="$STATION" ./labs/gauntlet/gauntlet.sh || die "the gauntlet drew blood"
+
+step "baseline (informational, not a gate)"
+docker compose --profile load run --rm k6 2>&1 | tail -25 || echo "  (k6 profile unavailable — skipped)"
+
+if [[ $KEEP == 0 ]]; then
+  step "teardown"
+  docker compose down -v >/dev/null 2>&1
+  echo "  stack down"
+else
+  echo
+  echo "(stack left running — ./bin/doctor to confirm, docker compose down -v to clean)"
+fi
+
+echo
+echo "VERIFY PASSED — station $STATION runs clean on this machine."

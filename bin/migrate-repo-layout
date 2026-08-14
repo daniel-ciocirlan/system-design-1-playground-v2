@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# bin/migrate-repo-layout — ONE-TIME history migration (2026-08).
+#
+# Two structural changes, applied to every commit in the chain:
+#
+#   1. LABS SHIP ONE TAG EARLIER. Station N's labs are needed while the student
+#      is sitting at tag s(N-1) — that is where the station is walked. Shipping
+#      them at tag sN meant every station's notes had to say
+#      "git show sN:labs/sN/x > labs/sN/x", which both leaks the answer and is
+#      friction nobody should pay. After this, `labs/sN/` exists from tag s(N-1).
+#
+#   2. THE GAUNTLET IS MODULAR AND CAPPED. Each tag carries the runner plus only
+#      the weapons for stations it has actually reached, so the arsenal's growth
+#      is visible as files appearing, a broken weapon can be fixed without
+#      touching the shared runner, and a crashing weapon cannot take down the run.
+#
+# It rebuilds trees directly (git read-tree / commit-tree) rather than replaying
+# patches, so it cannot produce a conflict: every commit's new tree is its old
+# tree plus the extra directories. Author and committer identity/dates are
+# preserved; only hashes change.
+#
+#   ./bin/migrate-repo-layout --plan     # print what each commit would receive
+#   ./bin/migrate-repo-layout --run      # do it (requires the backup to exist)
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+MODE=${1:---plan}
+[[ "$MODE" == "--plan" || "$MODE" == "--run" ]] || { echo "usage: bin/migrate-repo-layout [--plan|--run]"; exit 2; }
+
+STATIONS=$(git tag | grep -E '^s[0-9]+$' | sed 's/^s//' | sort -n)
+LAST=$(echo "$STATIONS" | tail -1)
+TIP=$(git rev-parse HEAD)
+
+# station_of <commit> -> the highest N whose tag sN is an ancestor-or-self of it,
+# or -1 for commits before s0.
+station_of() {
+  local c=$1 best=-1 n
+  for n in $STATIONS; do
+    local t; t=$(git rev-parse "s$n^{commit}")
+    if [[ "$t" == "$c" ]] || git merge-base --is-ancestor "$t" "$c" 2>/dev/null; then
+      best=$n
+    fi
+  done
+  echo "$best"
+}
+
+# ---- plan -------------------------------------------------------------------
+if [[ "$MODE" == "--plan" ]]; then
+  echo "MIGRATION PLAN — $(git rev-list --count HEAD) commits on $(git rev-parse --abbrev-ref HEAD)"
+  echo
+  printf '%-10s %-46s %-8s %s\n' "COMMIT" "SUBJECT" "STATION" "GAINS"
+  for c in $(git rev-list --reverse HEAD); do
+    s=$(station_of "$c")
+    gains=""
+    if [[ "$s" -ge 0 && "$s" -lt "$LAST" ]]; then
+      next=$((s + 1))
+      if git rev-parse -q --verify "s$next:labs/s$next" >/dev/null 2>&1; then
+        git rev-parse -q --verify "$c:labs/s$next" >/dev/null 2>&1 || gains="labs/s$next"
+      fi
+      if git rev-parse -q --verify "s$next:k6" >/dev/null 2>&1; then
+        k6new=""
+        while read -r _ type _ name; do
+          [[ "$type" == "blob" ]] || continue
+          git rev-parse -q --verify "$c:k6/$name" >/dev/null 2>&1 || k6new="${k6new:+$k6new,}$name"
+        done < <(git ls-tree "s$next:k6")
+        [[ -z "$k6new" ]] || gains="${gains:+$gains, }k6/{$k6new}"
+      fi
+    fi
+    if [[ "$s" -ge 0 ]]; then
+      gains="${gains:+$gains, }gauntlet(weapons<=s$s)"
+    fi
+    printf '%-10s %-46s %-8s %s\n' "$(git rev-parse --short "$c")" \
+      "$(git log -1 --format=%s "$c" | cut -c1-46)" \
+      "$([[ $s -ge 0 ]] && echo "s$s" || echo "pre-s0")" "${gains:--}"
+  done
+  echo
+  echo "Nothing was changed. Re-run with --run to apply."
+  exit 0
+fi
+
+# ---- guardrails -------------------------------------------------------------
+[[ -z "$(git status --porcelain)" ]] || { echo "working tree is dirty — commit or stash first"; exit 2; }
+git rev-parse -q --verify refs/heads/backup/pre-restructure >/dev/null || {
+  echo "refusing to rewrite history without a backup branch (backup/pre-restructure)"; exit 2; }
+git rev-parse -q --verify "refs/tags/archive/s$LAST" >/dev/null || {
+  echo "refusing to rewrite history without archive/* tags"; exit 2; }
+[[ -d labs/gauntlet/weapons ]] || {
+  echo "labs/gauntlet/weapons/ does not exist on HEAD — modularize the gauntlet first"; exit 2; }
+
+echo "rewriting $(git rev-list --count HEAD) commits..."
+declare -A NEWOF
+PREV=""
+GAUNTLET_SRC=$TIP
+
+for c in $(git rev-list --reverse HEAD); do
+  s=$(station_of "$c")
+
+  # start from this commit's own tree
+  git read-tree "$c" || { echo "read-tree failed at $c"; exit 1; }
+
+  if [[ "$s" -ge 0 ]]; then
+    # (1) next station's labs, if they exist and are not already here
+    next=$((s + 1))
+    if [[ "$next" -le "$LAST" ]] && git rev-parse -q --verify "s$next:labs/s$next" >/dev/null 2>&1; then
+      if ! git rev-parse -q --verify "$c:labs/s$next" >/dev/null 2>&1; then
+        git read-tree --prefix="labs/s$next" "s$next:labs/s$next" || { echo "read-tree labs/s$next failed"; exit 1; }
+      fi
+    fi
+
+    # (1b) k6 follows the same rule: a load profile introduced at station N is
+    # needed while walking station N, i.e. one tag earlier. Only files ABSENT
+    # here are added — each station keeps its own baseline.js, which evolves.
+    if [[ "$next" -le "$LAST" ]] && git rev-parse -q --verify "s$next:k6" >/dev/null 2>&1; then
+      while read -r mode type sha name; do
+        [[ "$type" == "blob" ]] || continue
+        git rev-parse -q --verify "$c:k6/$name" >/dev/null 2>&1 && continue
+        git update-index --add --cacheinfo "$mode,$sha,k6/$name" || { echo "adding k6/$name failed"; exit 1; }
+      done < <(git ls-tree "s$next:k6")
+    fi
+
+    # (2) the modular gauntlet, capped at this commit's station
+    git rm -r -q --cached --ignore-unmatch labs/gauntlet >/dev/null
+    git read-tree --prefix=labs/gauntlet "$GAUNTLET_SRC:labs/gauntlet" || { echo "read-tree gauntlet failed"; exit 1; }
+    # drop weapons from stations this commit has not reached yet
+    while read -r _ _ _ path; do
+      [[ -n "$path" ]] || continue
+      base=$(basename "$path")
+      wn=$(printf '%s' "$base" | sed -n 's/^s\([0-9][0-9]*\)-.*/\1/p')
+      if [[ -n "$wn" && "$wn" -gt "$s" ]]; then
+        git rm -q --cached --ignore-unmatch "$path" >/dev/null
+      fi
+    done < <(git ls-files -s labs/gauntlet/weapons)
+  fi
+
+  TREE=$(git write-tree) || { echo "write-tree failed at $c"; exit 1; }
+  MSG=$(git log -1 --format=%B "$c")
+  export GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_AUTHOR_DATE GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_COMMITTER_DATE
+  GIT_AUTHOR_NAME=$(git log -1 --format=%an "$c");     GIT_AUTHOR_EMAIL=$(git log -1 --format=%ae "$c")
+  GIT_AUTHOR_DATE=$(git log -1 --format=%aI "$c")
+  GIT_COMMITTER_NAME=$(git log -1 --format=%cn "$c");  GIT_COMMITTER_EMAIL=$(git log -1 --format=%ce "$c")
+  GIT_COMMITTER_DATE=$(git log -1 --format=%cI "$c")
+
+  if [[ -z "$PREV" ]]; then
+    NEW=$(printf '%s' "$MSG" | git commit-tree "$TREE")
+  else
+    NEW=$(printf '%s' "$MSG" | git commit-tree "$TREE" -p "$PREV")
+  fi
+  NEWOF["$c"]=$NEW
+  PREV=$NEW
+done
+
+# ---- move refs --------------------------------------------------------------
+git reset -q --hard "$PREV"
+for n in $STATIONS; do
+  old=$(git rev-parse "archive/s$n^{commit}")
+  new=${NEWOF[$old]:-}
+  if [[ -n "$new" ]]; then
+    git tag -f "s$n" "$new" >/dev/null
+    echo "  s$n -> $(git rev-parse --short "$new")"
+  else
+    echo "  WARNING: could not map s$n"
+  fi
+done
+
+echo
+echo "DONE. Verify before pushing:"
+echo "  git show s3 --stat | grep labs/s4     # station 4's labs now ship at tag s3"
+echo "  git ls-tree s4 labs/gauntlet/weapons/ # weapons capped at s4"
+echo "  ./bin/verify-station 4"
+echo "Then: git push --force-with-lease origin master && git push --tags --force"
+echo "Students pick it up with: git fetch --tags --force"

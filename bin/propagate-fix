@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# bin/propagate-fix <station> <path>... — back-port a fix to a station tag and
+# every tag after it.
+#
+# WHY THIS EXISTS. The course keeps one tag per station, and a defect found while
+# walking station N usually lives in the file from station N onward — i.e. in up
+# to nine tags at once. Re-authoring them by hand is how a repo becomes
+# inconsistent. This does it mechanically: it rewrites the station's commit to
+# include the fix, replays every later commit on top, and re-points every
+# affected tag.
+#
+# THE CONTRACT: tags in this repo are MUTABLE BY ERRATA. Students re-fetch with
+#   git fetch --tags --force
+# and every fix is recorded in ERRATA.md. The application's *design* history is
+# immutable; its *instruments* are not.
+#
+# USAGE
+#   # 1. fix the file on master and COMMIT it there
+#   # 2. back-port it:
+#   ./bin/propagate-fix 4 labs/s4/retry_storm.sh labs/s4/double_charge.sql
+#   ./bin/propagate-fix 4 labs/s4/ --yes        # skip the confirmation prompt
+#
+# It stops on the first conflict (a later station legitimately changed the same
+# file) and leaves the work-in-progress branch for you to finish by hand.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+STATION=${1:-}
+[[ "$STATION" =~ ^[0-9]+$ ]] || { echo "usage: bin/propagate-fix <station> <path>... [--yes]"; exit 2; }
+shift
+
+YES=0
+PATHS=()
+for arg in "$@"; do
+  if [[ "$arg" == "--yes" ]]; then YES=1; else PATHS+=("$arg"); fi
+done
+[[ ${#PATHS[@]} -gt 0 ]] || { echo "no paths given — nothing to propagate"; exit 2; }
+
+TAG="s$STATION"
+git rev-parse -q --verify "refs/tags/$TAG" >/dev/null || { echo "no such tag: $TAG"; exit 2; }
+
+# ---- guardrails -------------------------------------------------------------
+[[ -z "$(git status --porcelain)" ]] || { echo "working tree is dirty — commit or stash first"; exit 2; }
+git rev-parse -q --verify refs/heads/backup/pre-restructure >/dev/null || {
+  echo "refusing to rewrite history without a backup."
+  echo "  git branch backup/pre-restructure master"
+  echo "  for t in \$(git tag | grep -v '^archive/'); do git tag archive/\$t \$t; done"
+  exit 2
+}
+BRANCH=$(git rev-parse --abbrev-ref HEAD)
+[[ "$BRANCH" == "master" ]] || { echo "run this from master (you are on '$BRANCH')"; exit 2; }
+
+OLD=$(git rev-parse "$TAG")
+TIP=$(git rev-parse HEAD)
+[[ "$OLD" != "$TIP" ]] || { echo "$TAG is the branch tip — just commit the fix normally"; exit 2; }
+
+# Which tags sit at or after the station tag? Those are the ones that will move.
+MOVING=()
+for t in $(git tag | grep -E '^s[0-9]+$' | sort -t s -k2 -n); do
+  c=$(git rev-parse "$t")
+  # a tag moves if its commit is $OLD or a descendant of $OLD
+  if [[ "$c" == "$OLD" ]] || git merge-base --is-ancestor "$OLD" "$c" 2>/dev/null; then
+    MOVING+=("$t")
+  fi
+done
+
+echo "propagate-fix"
+echo "  fix source : master ($(git rev-parse --short HEAD))"
+echo "  paths      : ${PATHS[*]}"
+echo "  base tag   : $TAG ($(git rev-parse --short "$OLD"))"
+echo "  tags moving: ${MOVING[*]}"
+echo "  commits replayed: $(git rev-list --count "$OLD..$TIP")"
+echo
+if [[ $YES == 0 ]]; then
+  read -r -p "rewrite history and re-point those tags? [y/N] " reply
+  [[ "$reply" == "y" || "$reply" == "Y" ]] || { echo "aborted"; exit 1; }
+fi
+
+WORK="_propagate-$TAG-$(date +%s)"
+
+cleanup_on_fail() {
+  echo
+  echo "STOPPED. Nothing was moved: master and all tags are untouched."
+  echo "  work-in-progress branch: $WORK"
+  echo "  inspect it, finish the cherry-pick by hand, then re-point tags yourself,"
+  echo "  or delete it:  git cherry-pick --abort; git switch master; git branch -D $WORK"
+  exit 1
+}
+
+# ---- 1. rewrite the station commit to contain the fix -----------------------
+git switch -q -c "$WORK" "$OLD" || { echo "could not create $WORK"; exit 1; }
+git checkout -q "$TIP" -- "${PATHS[@]}" || { git switch -q master; git branch -D "$WORK"; echo "paths not found at master"; exit 1; }
+if [[ -z "$(git status --porcelain)" ]]; then
+  git switch -q master; git branch -D "$WORK"
+  echo "no change: $TAG already has master's version of those paths. Nothing to do."
+  exit 0
+fi
+git add -A "${PATHS[@]}"
+git commit -q --amend --no-edit || cleanup_on_fail
+declare -A NEWOF
+NEWOF["$OLD"]=$(git rev-parse HEAD)
+
+# ---- 2. replay every later commit, recording the old->new mapping -----------
+for c in $(git rev-list --reverse "$OLD..$TIP"); do
+  if ! git cherry-pick -q "$c" >/dev/null 2>&1; then
+    echo
+    echo "CONFLICT replaying $(git log -1 --format='%h %s' "$c")"
+    echo "  a later station changes the same file — that may be legitimate."
+    git cherry-pick --abort >/dev/null 2>&1
+    cleanup_on_fail
+  fi
+  NEWOF["$c"]=$(git rev-parse HEAD)
+done
+
+# ---- 3. move master and the tags -------------------------------------------
+NEWTIP=$(git rev-parse HEAD)
+git switch -q master
+git branch -f master "$NEWTIP" >/dev/null 2>&1 || true
+git reset -q --hard "$NEWTIP"
+
+for t in "${MOVING[@]}"; do
+  old=$(git rev-parse "$t^{commit}" 2>/dev/null)
+  new=${NEWOF[$old]:-}
+  if [[ -n "$new" ]]; then
+    git tag -f "$t" "$new" >/dev/null
+    echo "  retagged $t -> $(git rev-parse --short "$new")"
+  else
+    echo "  WARNING: could not map $t — check it by hand"
+  fi
+done
+git branch -D "$WORK" >/dev/null 2>&1 || true
+
+echo
+echo "DONE. ${#MOVING[@]} tag(s) now carry the fix."
+echo "Next:"
+echo "  1. add a line to ERRATA.md (station, symptom, fix, date)"
+echo "  2. ./bin/verify-station $STATION"
+echo "  3. push:  git push --force-with-lease origin master && git push --tags --force"
+echo "  4. tell students to:  git fetch --tags --force"

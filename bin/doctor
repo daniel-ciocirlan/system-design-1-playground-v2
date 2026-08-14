@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# bin/doctor — preflight for the course environment.
+#
+# Every station's dry-run has lost minutes to the same handful of environment
+# faults: Docker API drift breaking Testcontainers, a pnpm shim shadowing nvm's
+# Node, a port already squatted, a stale Gradle daemon. None of them teach
+# anything about system design. This checks all of them at once and prints the
+# FIX, not the symptom.
+#
+#   ./bin/doctor            # check everything
+#   ./bin/doctor --quiet    # only print problems (exit 1 if any)
+#
+# Exit 0 = ready to work. Exit 1 = something needs fixing (details above).
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+QUIET=0
+[[ "${1:-}" == "--quiet" ]] && QUIET=1
+
+PROBLEMS=0
+ok()    { [[ $QUIET == 1 ]] || printf '  \033[32m✓\033[0m %s\n' "$1"; }
+warn()  { printf '  \033[33m!\033[0m %s\n' "$1"; [[ -n "${2:-}" ]] && printf '      fix: %s\n' "$2"; }
+bad()   { printf '  \033[31m✗\033[0m %s\n' "$1"; [[ -n "${2:-}" ]] && printf '      fix: %s\n' "$2"; PROBLEMS=$((PROBLEMS + 1)); }
+
+[[ $QUIET == 1 ]] || echo "bin/doctor — checking the course environment"
+[[ $QUIET == 1 ]] || echo
+
+# ---- command-line tools -----------------------------------------------------
+for tool in docker git jq curl awk; do
+  if command -v "$tool" >/dev/null 2>&1; then
+    ok "$tool present"
+  else
+    bad "$tool is missing" "install $tool — the labs and the gauntlet both need it"
+  fi
+done
+
+# ---- node: the pnpm/nvm shadowing trap (S3 dry-run) -------------------------
+if command -v node >/dev/null 2>&1; then
+  NODE_MAJOR=$(node --version 2>/dev/null | sed 's/^v//' | cut -d. -f1)
+  if [[ "${NODE_MAJOR:-0}" -ge 18 ]]; then
+    ok "node $(node --version) (>= 18, has global fetch)"
+  else
+    bad "node $(node --version) is too old — partner-sim needs 18+ (global fetch)" \
+        "check for a shim shadowing your version manager: 'type -a node' and 'which -a node'"
+  fi
+else
+  bad "node is missing" "install Node 18+ — partner-sim is the S3/S4 strict consumer"
+fi
+
+# ---- java -------------------------------------------------------------------
+if command -v java >/dev/null 2>&1; then
+  # NB: '.*"' is greedy and would match the CLOSING quote — anchor with [^"]*
+  JAVA_MAJOR=$(java -version 2>&1 | head -1 | sed -n 's/^[^"]*"\([0-9][0-9]*\).*/\1/p')
+  if [[ "${JAVA_MAJOR:-0}" -ge 21 ]]; then
+    ok "java $JAVA_MAJOR (>= 21, virtual threads available)"
+  else
+    bad "java ${JAVA_MAJOR:-?} is too old — the app targets 21 (virtual threads)" \
+        "install a JDK 21+ and point JAVA_HOME at it"
+  fi
+else
+  bad "java is missing" "install JDK 21+"
+fi
+
+# ---- docker daemon + compose ------------------------------------------------
+if command -v docker >/dev/null 2>&1; then
+  if docker info >/dev/null 2>&1; then
+    ok "docker daemon reachable"
+  else
+    bad "docker daemon is not reachable" "start Docker Desktop / the docker service"
+  fi
+  if docker compose version >/dev/null 2>&1; then
+    ok "docker compose v2 present"
+  else
+    bad "'docker compose' (v2) not available" "update Docker; the compose file uses v2 syntax and profiles"
+  fi
+
+  # Testcontainers vs Docker API drift — the recurring ./gradlew test killer.
+  API_VER=$(docker version --format '{{.Server.APIVersion}}' 2>/dev/null || true)
+  if [[ -n "$API_VER" ]]; then
+    if [[ -n "${DOCKER_API_VERSION:-}" ]]; then
+      ok "DOCKER_API_VERSION pinned to $DOCKER_API_VERSION (server speaks $API_VER)"
+    else
+      warn "DOCKER_API_VERSION is not set (server API $API_VER)" \
+           "if ./gradlew test dies inside Testcontainers, export DOCKER_API_VERSION=$API_VER"
+    fi
+  fi
+fi
+
+# ---- ports the stack wants --------------------------------------------------
+port_busy() { # $1 = port -> 0 if something is listening
+  if command -v lsof >/dev/null 2>&1; then
+    lsof -iTCP:"$1" -sTCP:LISTEN -n -P >/dev/null 2>&1
+  elif command -v nc >/dev/null 2>&1; then
+    nc -z localhost "$1" >/dev/null 2>&1
+  else
+    return 1
+  fi
+}
+# Ports the compose stack binds. A squatter here looks like a broken app.
+for spec in "8080:app" "5432:postgres" "9090:payment-sim"; do
+  PORT=${spec%%:*}; NAME=${spec##*:}
+  if port_busy "$PORT"; then
+    if docker compose ps --format '{{.Service}}' 2>/dev/null | grep -q .; then
+      ok "port $PORT ($NAME) in use — the stack looks up"
+    else
+      bad "port $PORT is taken but the stack is down — something else is squatting it ($NAME)" \
+          "find it: lsof -iTCP:$PORT -sTCP:LISTEN   — then stop it or remap $NAME in docker-compose.yml"
+    fi
+  else
+    ok "port $PORT free ($NAME)"
+  fi
+done
+
+# ---- gradle -----------------------------------------------------------------
+if [[ -x ./gradlew ]]; then
+  DAEMONS=$(pgrep -f 'GradleDaemon' 2>/dev/null | wc -l | tr -d ' ')
+  if [[ "${DAEMONS:-0}" -gt 2 ]]; then
+    warn "$DAEMONS Gradle daemons running" "stale daemons cause phantom compile failures: ./gradlew --stop"
+  else
+    ok "gradle wrapper present (${DAEMONS:-0} daemon(s) running)"
+  fi
+else
+  bad "./gradlew missing or not executable" "chmod +x gradlew"
+fi
+
+# ---- repo state -------------------------------------------------------------
+CURRENT=$(git describe --tags --exact-match 2>/dev/null || git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "?")
+ok "repo at: $CURRENT"
+
+echo
+if [[ $PROBLEMS == 0 ]]; then
+  echo "READY — nothing here will waste your time."
+else
+  echo "$PROBLEMS problem(s) above. Fix those first; none of them are system-design lessons."
+  echo "Tip: paste the failing command and its error into your AI coding agent — this"
+  echo "problem class (version drift, PATH shims, port squats) is exactly what they"
+  echo "diagnose well, and none of it is what you came here to learn."
+  exit 1
+fi
